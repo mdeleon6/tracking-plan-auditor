@@ -9,6 +9,12 @@ def event_tables(con: duckdb.DuckDBPyConnection) -> list[str]:
     return tables["table_name"].tolist()
 
 
+def table_columns(con: duckdb.DuckDBPyConnection) -> set[tuple[str, str]]:
+    """Return every (table, column) pair in the database."""
+    columns = con.sql("SELECT table_name, column_name FROM information_schema.columns").df()
+    return set(zip(columns["table_name"], columns["column_name"], strict=True))
+
+
 def daily_event_counts(con: duckdb.DuckDBPyConnection, start_date: str, end_date: str) -> pd.DataFrame:
     """Return how many times each event fired on each day, between dates in YYYYMMDD format."""
     parts = [
@@ -19,3 +25,19 @@ def daily_event_counts(con: duckdb.DuckDBPyConnection, start_date: str, end_date
         for table in event_tables(con)
     ]
     return con.sql(" UNION ALL ".join(parts) + " ORDER BY event_date, event_name").df()
+
+
+def field_coverage(con: duckdb.DuckDBPyConnection, fields: list[tuple[str, str]], start_date: str, end_date: str) -> pd.DataFrame:
+    """Return the share of each event's rows where each (event, field) is filled, skipping fields with no column."""
+    columns = table_columns(con)
+    parts = [
+        f"""SELECT '{event}' AS event_name, '{field}' AS field_name,
+        COUNT(NULLIF(TRIM(CAST("{field}" AS VARCHAR)), '')) / COUNT(*) AS coverage_rate
+        FROM "{event}"
+        WHERE strftime(event_date, '%Y%m%d') BETWEEN '{start_date}' AND '{end_date}'"""
+        for event, field in fields
+        if (event, field) in columns
+    ]
+    if not parts:
+        return pd.DataFrame(columns=["event_name", "field_name", "coverage_rate", "measured_per"])
+    return con.sql(" UNION ALL ".join(parts)).df().assign(measured_per="event")
