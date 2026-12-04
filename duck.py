@@ -1,4 +1,6 @@
 """Run the auditor's counts on a DuckDB database with one table per event."""
+from itertools import combinations
+
 import duckdb
 import pandas as pd
 
@@ -63,3 +65,26 @@ def daily_coverage(con: duckdb.DuckDBPyConnection, fields: list[tuple[str, str]]
     if not parts:
         return pd.DataFrame(columns=["event_date", "event_name", "field_name", "present", "total"])
     return con.sql(" UNION ALL ".join(parts) + " ORDER BY event_date, event_name, field_name").df()
+
+
+def co_missing(con: duckdb.DuckDBPyConnection, event: str, fields: list[str], start_date: str, end_date: str) -> pd.DataFrame:
+    """Count one event's rows missing each pair of fields, alone and together, skipping fields with no column."""
+    columns = table_columns(con)
+    present = [field for field in fields if (event, field) in columns]
+    pairs = list(combinations(present, 2))
+    if not pairs:
+        return pd.DataFrame(columns=["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both"])
+    flags = ", ".join(f'NOT ({filled(field)}) AS "{field}"' for field in present)
+    blocks = [
+        f"""SELECT '{event}' AS event_name, '{a}' AS field_a, '{b}' AS field_b,
+        CAST(COUNT_IF("{a}") AS BIGINT) AS missing_a,
+        CAST(COUNT_IF("{b}") AS BIGINT) AS missing_b,
+        CAST(COUNT_IF("{a}" AND "{b}") AS BIGINT) AS missing_both
+        FROM flags"""
+        for a, b in pairs
+    ]
+    return con.sql(
+        f"""WITH flags AS (SELECT {flags} FROM "{event}"
+        WHERE strftime(event_date, '%Y%m%d') BETWEEN '{start_date}' AND '{end_date}')
+        """ + " UNION ALL ".join(blocks)
+    ).df()
