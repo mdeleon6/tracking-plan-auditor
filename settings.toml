@@ -9,3 +9,9 @@ min_records_per_day = 1
 
 # Folder holding the tracking plan CSVs, relative to this file.
 plan_dir = "tracking_plan"
+
+# Where the data lives: "bigquery" (GA4's single shared table) or "duckdb" (one table per event).
+source = "bigquery"
+
+# DuckDB file to audit when source is "duckdb", relative to this file.
+database = "samples/shop.duckdb"
