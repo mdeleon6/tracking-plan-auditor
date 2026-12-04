@@ -6,3 +6,6 @@ end_date = "20210131"
 
 # Days with fewer records than this are skipped by the daily coverage check.
 min_records_per_day = 1
+
+# Folder holding the tracking plan CSVs, relative to this file.
+plan_dir = "tracking_plan"
