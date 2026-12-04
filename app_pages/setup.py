@@ -16,6 +16,9 @@ end_date = "{end_date}"
 
 # Days with fewer records than this are skipped by the daily coverage check.
 min_records_per_day = {min_records}
+
+# Folder holding the tracking plan CSVs, relative to this file.
+plan_dir = "{plan_dir}"
 """
 
 
@@ -65,6 +68,7 @@ if saved:
             start_date=start.strftime("%Y%m%d"),
             end_date=end.strftime("%Y%m%d"),
             min_records=int(min_records),
+            plan_dir=settings["plan_dir"],
         ),
         encoding="utf-8",
     )
