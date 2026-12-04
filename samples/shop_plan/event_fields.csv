@@ -1,0 +1,10 @@
+event_name,field_name,location,type,required,field_role,status,measured_per,used_in
+page_view,page_location,column,string,yes,dimension,active,event,"page views by page, top pages"
+view_item,item_id,column,string,yes,id,active,event,product views by product
+view_item,price,column,number,yes,metric,active,event,average viewed price
+add_to_cart,item_id,column,string,yes,id,active,event,add-to-cart by product
+add_to_cart,price,column,number,yes,metric,active,event,cart value
+purchase,transaction_id,column,string,yes,id,active,event,"order counts, removing duplicate purchases"
+purchase,value,column,number,yes,metric,active,event,"revenue, average order value"
+purchase,currency,column,string,yes,dimension,active,event,revenue in a single currency
+purchase,shipping_tier,column,string,yes,dimension,active,event,revenue and orders by shipping tier
