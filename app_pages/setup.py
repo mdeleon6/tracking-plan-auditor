@@ -16,6 +16,15 @@ end_date = "{end_date}"
 
 # Days with fewer records than this are skipped by the daily coverage check.
 min_records_per_day = {min_records}
+
+# Folder holding the tracking plan CSVs, relative to this file.
+plan_dir = "{plan_dir}"
+
+# Where the data lives: "bigquery" (GA4's single shared table) or "duckdb" (one table per event).
+source = "{source}"
+
+# DuckDB file to audit when source is "duckdb", relative to this file.
+database = "{database}"
 """
 
 
@@ -65,6 +74,9 @@ if saved:
             start_date=start.strftime("%Y%m%d"),
             end_date=end.strftime("%Y%m%d"),
             min_records=int(min_records),
+            plan_dir=settings["plan_dir"],
+            source=settings["source"],
+            database=settings["database"],
         ),
         encoding="utf-8",
     )

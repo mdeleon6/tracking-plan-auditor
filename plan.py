@@ -1,9 +1,18 @@
-"""Read the tracking plan files in tracking_plan/."""
+"""Read the tracking plan files from the folder set in settings.toml."""
+import tomllib
 from pathlib import Path
 
 import pandas as pd
 
-PLAN_DIR = Path(__file__).parent / "tracking_plan"
+
+def read_plan_dir() -> Path:
+    """Read the tracking plan folder from settings.toml."""
+    with open(Path(__file__).parent / "settings.toml", "rb") as f:
+        settings = tomllib.load(f)
+    return Path(__file__).parent / settings["plan_dir"]
+
+
+PLAN_DIR = read_plan_dir()
 
 
 def load_events_plan() -> pd.DataFrame:
