@@ -26,6 +26,7 @@ from checks import (
     find_type_mismatches,
 )
 from plan import load_dependencies, load_events_plan, load_field_plan
+from run_duck import run_all_checks_duckdb
 
 QUERIES = Path(__file__).parent / "queries" / "checks"
 SNAPSHOT = Path(__file__).parent / "demo" / "results.pkl"
@@ -140,7 +141,9 @@ def run_item_count_check() -> tuple[pd.DataFrame, set[str]]:
 
 
 def run_all_checks() -> dict:
-    """Run every check and return the results together."""
+    """Run every check on the source set in settings.toml and return the results together."""
+    if load_settings()["source"] == "duckdb":
+        return run_all_checks_duckdb()
     daily = daily_event_counts()
     repeated, checked = run_item_count_check()
     return {
