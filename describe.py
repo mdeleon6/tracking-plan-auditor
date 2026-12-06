@@ -203,22 +203,28 @@ def describe_type_mismatches(mismatches: pd.DataFrame, uses: dict[tuple[str, str
     return problems
 
 
-def describe_dependency_breaks(breaks: pd.DataFrame, uses: dict[str, str]) -> list[str]:
-    """Write one problem description per event that fired more often than the event it requires."""
+def describe_dependency_breaks(breaks: pd.DataFrame, uses: dict[str, str], period: str) -> list[str]:
+    """Write one problem description per event pair, listing the days the event fired more often than the event it requires."""
     problems = []
-    for _, row in breaks.iterrows():
-        event, required = row["event_name"], row["requires"]
+    for (event, required), days in breaks.groupby(["event_name", "requires"]):
+        stretches = [format_stretch(start, end) for start, end in group_consecutive_dates(set(days["event_date"]))]
+        event_total, required_total = int(days["event_count"].sum()), int(days["required_count"].sum())
         lines = [
-            "Check: event dependencies. A pair is flagged when an event fires more often over the period than the event it requires.",
+            "Check: event dependencies. A day is flagged when an event fires more often that day than the event it requires.",
+            f"Data period: {period}. Every day in the period was checked; days not listed had no break.",
             f"Event: {event}",
-            f"Requires: {required}, because {row['reason']}.",
-            f"{event} fired {row['event_count']} times. {required} fired {row['required_count']} times.",
+            f"Requires: {required}, because {days['reason'].iloc[0]}.",
+            f"Days flagged: {len(days)} ({'; '.join(stretches)}).",
+            f"On those days {event} fired {event_total} times and {required} fired {required_total} times.",
         ]
-        if row["required_count"] > 0:
-            times = round(row["event_count"] / row["required_count"], 1)
-            lines.append(f"{event} fired {times} times as often as {required}.")
+        if required_total > 0:
+            lines.append(f"{event} fired {round(event_total / required_total, 1)} times as often as {required} on those days.")
         else:
-            lines.append(f"{required} never fired.")
+            lines.append(f"{required} never fired on those days.")
+        if len(days) <= 10:
+            for row in days.itertuples():
+                day = format_day(pd.to_datetime(row.event_date, format="%Y%m%d"))
+                lines.append(f"- {day}: {event} {row.event_count}, {required} {row.required_count}")
         lines.append(f"Used in, according to the tracking plan: {event}: {uses.get(event, 'not listed')}; {required}: {uses.get(required, 'not listed')}.")
         problems.append("\n".join(lines))
     return problems

@@ -156,11 +156,12 @@ with types:
 with rules:
     st.subheader("Events that outnumber the event they require")
     st.dataframe(
-        results["dependency_breaks"],
+        with_dates(results["dependency_breaks"]),
         hide_index=True,
         alt="Events that outnumber the event they require",
-        column_order=["event_name", "event_count", "requires", "required_count", "reason"],
+        column_order=["event_date", "event_name", "event_count", "requires", "required_count", "reason"],
         column_config={
+            "event_date": st.column_config.DateColumn("Date", format="MMM D, YYYY"),
             "event_name": "Event",
             "event_count": st.column_config.NumberColumn("Count"),
             "requires": "Requires",

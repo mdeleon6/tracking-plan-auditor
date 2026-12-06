@@ -87,13 +87,18 @@ def find_repeated_item_counts(counts: pd.DataFrame, min_share: float = 0.5) -> p
 
 
 def find_dependency_breaks(daily: pd.DataFrame, dependencies: pd.DataFrame) -> pd.DataFrame:
-    """Return pairs where an event fired more often than the event it requires."""
-    totals = daily.assign(event_count=daily["event_count"].astype(int)).groupby("event_name")["event_count"].sum()
-    result = dependencies.assign(
-        event_count=dependencies["event_name"].map(totals).fillna(0).astype(int),
-        required_count=dependencies["requires"].map(totals).fillna(0).astype(int),
+    """Return the days an event fired more often than the event it requires."""
+    counts = daily[["event_date", "event_name", "event_count"]].astype({"event_count": int})
+    rows = dependencies.merge(counts[["event_date"]].drop_duplicates(), how="cross")
+    rows = rows.merge(counts, on=["event_date", "event_name"], how="left")
+    rows = rows.merge(
+        counts.rename(columns={"event_name": "requires", "event_count": "required_count"}),
+        on=["event_date", "requires"],
+        how="left",
     )
-    return result[result["event_count"] > result["required_count"]]
+    rows[["event_count", "required_count"]] = rows[["event_count", "required_count"]].fillna(0).astype(int)
+    breaks = rows[rows["event_count"] > rows["required_count"]]
+    return breaks.sort_values(["event_name", "event_date"]).reset_index(drop=True)
 
 
 def find_missing_days(daily: pd.DataFrame) -> dict[str, set[str]]:

@@ -359,6 +359,7 @@ def test_flags_event_firing_more_than_the_event_it_requires():
     daily = pd.DataFrame({
         "event_name": ["view_item_list", "select_item", "begin_checkout", "purchase"],
         "event_count": [10, 400, 100, 20],
+        "event_date": ["20201201", "20201201", "20201201", "20201201"],
     })
     dependencies = pd.DataFrame({
         "event_name": ["select_item", "purchase"],
@@ -370,18 +371,38 @@ def test_flags_event_firing_more_than_the_event_it_requires():
     assert list(breaks["event_name"]) == ["select_item"]
 
 
+def test_flags_dependency_break_on_one_day_even_when_totals_are_fine():
+    daily = pd.DataFrame({
+        "event_date": ["20260120", "20260120", "20260122", "20260122"],
+        "event_name": ["begin_checkout", "add_payment_info", "begin_checkout", "add_payment_info"],
+        "event_count": [80, 108, 500, 60],
+    })
+    dependencies = pd.DataFrame({
+        "event_name": ["add_payment_info"],
+        "requires": ["begin_checkout"],
+        "reason": ["payment details are entered during checkout"],
+    })
+
+    breaks = find_dependency_breaks(daily, dependencies)
+
+    assert list(breaks["event_date"]) == ["20260120"]
+    assert list(breaks["event_count"]) == [108]
+    assert list(breaks["required_count"]) == [80]
+
+
 def test_describes_dependency_break_with_ratio():
     breaks = pd.DataFrame({
         "event_name": ["select_item"],
+        "event_date": ["20201201"],
         "requires": ["view_item_list"],
         "reason": ["an item can only be selected from a list that was shown"],
         "event_count": [400],
         "required_count": [10],
     })
 
-    problem = describe_dependency_breaks(breaks, {})[0]
+    problem = describe_dependency_breaks(breaks, {}, "Dec 1, 2020")[0]
 
-    assert "select_item fired 40.0 times as often as view_item_list." in problem
+    assert "select_item fired 40.0 times as often as view_item_list on those days." in problem
     assert "Used in, according to the tracking plan: select_item: not listed" in problem
 
 

@@ -131,7 +131,7 @@ def describe_all(results: dict) -> dict[str, list[str]]:
             describe_low_days_together(together, severities, holidays, event_uses)
             + describe_low_days_by_event(separate, together, results["missing_days"], severities, holidays, event_uses)
         ),
-        "dependency_breaks": describe_dependency_breaks(results["dependency_breaks"], event_uses),
+        "dependency_breaks": describe_dependency_breaks(results["dependency_breaks"], event_uses, period),
         "repeated_item_counts": describe_repeated_item_counts(
             results["repeated_item_counts"], event_uses, results["item_count_events_checked"], period,
         ),
