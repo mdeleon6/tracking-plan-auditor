@@ -4,20 +4,9 @@ from datetime import date, datetime
 import pandas as pd
 import streamlit as st
 
-from bq import SETTINGS_PATH, load_settings
-from plan import PLAN_DIR
+from plan import plan_dir
 from run_checks import DEMO
-
-SETTINGS_TEMPLATE = """# Where the auditor reads data from. Change these to point at another GA4 export.
-billing_project = "{billing_project}"
-table = "{table}"
-start_date = "{start_date}"
-end_date = "{end_date}"
-
-# Days with fewer records than this are skipped by the daily coverage check.
-min_records_per_day = {min_records}
-"""
-
+from settings import SETTINGS_PATH, load_settings, settings_text
 
 REQUIRED_COLUMNS = {
     "events.csv": {"event_name", "status", "severity_if_missing", "used_in"},
@@ -59,13 +48,13 @@ if saved:
         st.stop()
     start, end = dates
     SETTINGS_PATH.write_text(
-        SETTINGS_TEMPLATE.format(
-            billing_project=billing_project.strip(),
-            table=table.strip(),
-            start_date=start.strftime("%Y%m%d"),
-            end_date=end.strftime("%Y%m%d"),
-            min_records=int(min_records),
-        ),
+        settings_text(settings | {
+            "billing_project": billing_project.strip(),
+            "table": table.strip(),
+            "start_date": start.strftime("%Y%m%d"),
+            "end_date": end.strftime("%Y%m%d"),
+            "min_records_per_day": int(min_records),
+        }),
         encoding="utf-8",
     )
     forget_results()
@@ -81,7 +70,7 @@ plan_files = {
 }
 for tab, file_name in zip(st.tabs(list(plan_files)), plan_files.values(), strict=True):
     with tab:
-        path = PLAN_DIR / file_name
+        path = plan_dir() / file_name
         upload = None if DEMO else st.file_uploader(f"Replace {file_name}", type="csv", key=f"upload_{file_name}")
         if upload is not None:
             missing = REQUIRED_COLUMNS[file_name] - set(pd.read_csv(upload).columns)

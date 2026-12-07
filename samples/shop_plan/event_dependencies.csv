@@ -1,0 +1,5 @@
+event_name,requires,reason
+add_to_cart,view_item,a product is viewed before it is added to the cart
+begin_checkout,add_to_cart,checkout starts from a cart
+add_payment_info,begin_checkout,payment details are entered during checkout
+purchase,begin_checkout,a purchase completes a checkout

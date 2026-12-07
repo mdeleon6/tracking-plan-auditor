@@ -1,17 +1,10 @@
 """Read the settings and run SQL in BigQuery."""
-import tomllib
 from pathlib import Path
 
 import pandas as pd
 from google.cloud import bigquery
 
-SETTINGS_PATH = Path(__file__).parent / "settings.toml"
-
-
-def load_settings() -> dict[str, str]:
-    """Read where the auditor gets its data from."""
-    with open(SETTINGS_PATH, "rb") as f:
-        return tomllib.load(f)
+from settings import load_settings
 
 
 def fill_settings(sql: str) -> str:

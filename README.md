@@ -2,9 +2,9 @@
 
 Catches broken analytics tracking before it reaches dashboards.
 
-**Live demo:** [tracking-plan-auditor.streamlit.app](https://tracking-plan-auditor.streamlit.app/), showing a saved run on the GA4 sample. Clone the repo to audit your own data.
+**Live demo:** [tracking-plan-auditor.streamlit.app](https://tracking-plan-auditor.streamlit.app/), showing a saved run on the GA4 sample. Clone the repo to audit your own data, or to run it on the sample shop below.
 
-**Status:** In progress. Manual audit complete; automated checks, AI ticket drafting and a Streamlit app working. Now building support for data stored as one table per event ([draft PR #3](https://github.com/mdeleon6/tracking-plan-auditor/pull/3)).
+**Status:** In progress. Manual audit complete. Automated checks, AI ticket drafting and a Streamlit app work on GA4 data in BigQuery and on data stored as one table per event in DuckDB.
 
 ## The problem
 When tracking is broken, incorrect data can be presented or unnecessary time can be spent on cleaning the data. The breaking of tracking happens silently, unless you are looking into it you may never see the issue. Through experience I have witnessed this myself, where until an audit was done the extent of how broken the tracking was would never have been realized. 
@@ -28,59 +28,91 @@ A feature can look like it failed, or a campaign can look like it worked, when t
 Full write-ups: [`view_item_list`](findings/001-view-item-list.md), [`purchase`](findings/002-purchase-missing-transaction-id.md), [`shipping_tier`](findings/003-purchase-missing-shipping-tier.md), [`add_to_cart`](findings/004-add-to-cart-unreliable.md)
 
 ## Data
-[Google's public GA4 sample](https://developers.google.com/analytics/bigquery/web-ecommerce-demo-dataset) from the Google Merchandise Store (Nov 2020 – Jan 2021), the only large public GA4 export. Same format as any company's GA4 data today.
+- [Google's public GA4 sample](https://developers.google.com/analytics/bigquery/web-ecommerce-demo-dataset) from the Google Merchandise Store (Nov 2020 – Jan 2021), the only large public GA4 export. Same format as any company's GA4 data today.
+- A [sample shop](samples/README.md) in DuckDB with one table per event (the layout Segment and RudderStack use), built with 9 planted tracking bugs and a published answer key, so you can see exactly what the audit should find.
 
 ## How it works
-**Working now**
+**Data sources**
+- Reads GA4 from BigQuery, or data stored as one table per event from DuckDB (`source` in `settings.toml`). Both run the same checks
 - Counts inside the database and downloads only totals (e.g. how many purchases sent each field on each day), never individual events. This keeps downloads small on large exports, and no user-level data leaves the warehouse
+- If a check can't apply to the data, the app says so and why, instead of showing an empty pass. For example, product counts are "Not run on this data" when each record holds one product
+
+**Checks**
 - Compares the tracking plan with the data: planned events that never arrive, events missing from the plan, and deprecated events still being sent. Each becomes a ticket, using the plan's severity rating (e.g. `refund` never arrived: High, because net revenue depends on it)
 - Checks that required `event_params`, `items` and `ecommerce` fields, plus country, device and platform, are present on at least 99% of their events or products. The plan sets how each field is measured, so a field expected on one product per event (e.g. add_to_cart `quantity`) is checked per event. A required field that never appears is reported as never seen, not 0%, since a typo or renamed field in the plan looks the same as a field that is never sent
 - Finds the days an event stopped arriving entirely
 - Flags days far below an event's typical count for that weekday. Typical counts ignore days with no data, and some false alarms are expected around holidays
-- Turns every check's results into problem descriptions and drafts a ticket for each with Claude (field gaps, missing days, low-volume days, planned events never received, event dependencies, repeated product counts). Claude must label any possible cause as unconfirmed and cannot calculate numbers. Days when many events drop together become one ticket
-- Flags any number in a draft that isn't in the check results (ignoring thousands separators; e.g. it flagged a draft that rounded 88.1% and 88.2% to "about 88%", shown in the live demo under Tickets, Field gaps, problem 1), and checks that each draft's severity is High, Medium or Low. It can't tell if a number is used in the wrong place, so a person reviews every draft
+- Finds days when a required purchase field's coverage fell well below its normal level, grouped into stretches (e.g. transaction_id on 50 of 282 purchases on Jan 26–31). Found Dec 30, 2020, which the manual audit missed
+- Finds lasting drops by comparing each day with the previous 7 days combined, and says whether the next day recovered (e.g. add_to_cart `quantity` fell from 87.9% to 57.0% on Dec 9, 2020 and stayed low; Jan 24, 2021 was a one-day dip)
+- Counts purchases missing two required fields together, and flags a pair only when they go missing together far more often than chance (e.g. the same 450 purchases lack transaction_id, value, tax, payment_type and purchase_revenue, where about 36 would be expected if they went missing independently)
+- Checks that each field arrives as the type the plan sets, text or number, and lists the days when it didn't, including days when both types arrived (e.g. purchase `transaction_id` arrived as a number on 456 of 537 purchases on Nov 1–12, 2020, with both types on Nov 11–12)
+- Checks event dependencies from the plan (e.g. select_item can't outnumber view_item_list), using GA4 funnel defaults the analyst can edit. Each day is compared with how the two events split over the whole period, so one stray record of a rare event isn't flagged. Works for web and apps alike
+- Flags events where most records with products carry the same product count above 1 (e.g. 90.7% of add_to_cart records carry exactly 12, and none carry more). Single-product records are ignored, since one item is normal
+- **Tells real problems from chance.** A quiet day with 20 records can dip far more by chance than a busy day with 2,000. So the coverage drop, coverage shift and dependency checks flag a day only when the change is too large to be chance at that day's volume (binomial test), and the co-missing check uses a hypergeometric test. Each is corrected for how many days and fields it checks, so a long audit doesn't pile up false alarms
+
+**AI tickets**
+- Turns every check's results into problem descriptions and drafts a ticket for each with Claude. Claude must label any possible cause as unconfirmed and cannot calculate numbers. Days when many events drop together become one ticket
+- Flags any number in a draft that isn't in the check results (ignoring thousands separators), and checks that each draft's severity is High, Medium or Low. Examples:
+  - An [earlier draft](https://github.com/mdeleon6/tracking-plan-auditor/blob/703d879/ai_drafts/draft_1.md) rounded 88.1% and 88.2% to "about 88%", and the check flagged it.
+  - The [current draft](ai_drafts/draft_1.md) says daily coverage isn't available for "Nov 1 – Dec 8", working out Dec 8 as the day before the first flagged day. The date is right, but it isn't in the results, so it's flagged for a person to confirm. It's shown in the live demo under Tickets, Field gaps, problem 1.
+  - The check can't tell if a number is used in the wrong place, so a person reviews every draft
 - Takes the severity of missing-day and never-received tickets from the tracking plan, where the plan owner rates how serious it is if that event stops arriving. If Claude disagrees, it keeps the plan's rating and adds a next step asking the owner to review it
 - Tells Claude what each event and field feeds (from `used_in` columns in the plan, e.g. checkout conversion rate by country, or revenue by product), so it judges severity from facts instead of guessing
 - Labels flagged days from a holiday calendar in the plan, including where each holiday is observed, since the store sells internationally. Claude treats holidays as context, not a cause
-- Counts purchases missing two required fields together, so linked gaps are backed by evidence (e.g. the same 450 purchases lack transaction_id, value, tax, payment_type and purchase_revenue, and all of them also lack shipping_tier)
-- Finds days when a required purchase field's coverage fell well below its normal level, grouped into stretches (e.g. transaction_id on 50 of 282 purchases on Jan 26–31). Found Dec 30, 2020, which the manual audit missed
-- Finds lasting drops by comparing each day with the week before it, and says whether the next day recovered (e.g. add_to_cart `quantity` fell from 88.6% to 57.0% on Dec 9, 2020 and stayed low; Jan 24, 2021 was a one-day dip)
-- Checks that each `event_params` field arrives as the type the plan sets, text or number, and lists the days when it didn't, including days when both types arrived (e.g. purchase `transaction_id` arrived as a number on 456 of 537 purchases on Nov 1–12, 2020, with both types on Nov 11–12)
-- Checks event dependencies from the plan (e.g. select_item can't outnumber view_item_list), using GA4 funnel defaults the analyst can edit. Works for web and apps alike
-- Flags events where most records with products carry the same product count above 1 (e.g. 90.7% of add_to_cart records carry exactly 12, and none carry more). Single-product records are ignored, since one item is normal
-- A Streamlit app with three pages. Setup edits the table, dates and billing project, and replaces tracking plan files after checking each has the columns the audit reads. Results shows every check in tabs. Tickets drafts one ticket at a time with Claude, shows the severity and unsupported-number checks above each draft, and downloads it as Markdown. Each draft is a paid API call, so nothing is drafted until you ask. The live demo shows a saved run and saved drafts, so it needs no BigQuery login or API key
 
-**In progress** ([draft PR #3](https://github.com/mdeleon6/tracking-plan-auditor/pull/3))
-- A connector for data stored as one table per event (the Segment/RudderStack layout), tested on a sample DuckDB shop with 9 planted bugs and a published answer key
+**App**
+- A Streamlit app with three pages. Setup edits the table, dates and billing project, and replaces tracking plan files after checking each has the columns the audit reads. Results shows every check in tabs. Tickets drafts one ticket at a time with Claude, shows the severity and unsupported-number checks above each draft, and downloads it as Markdown. Each draft is a paid API call, so nothing is drafted until you ask. The live demo shows a saved run and saved drafts, so it needs no BigQuery login or API key
 
 **Planned**
 - Run the daily and co-missing checks on every event from the plan, not only purchase and add_to_cart (their SQL is already built from the plan)
 - Move the check thresholds (e.g. 10 points, 7 days) into `settings.toml`
 - A step-by-step guide for running the audit on your own GA4 export and tracking plan
-- Extend planted bugs testing to the field checks
 
 ## How well it works
-Tested by planting bugs in real daily counts (9 per size, 3 healthy events). The low-volume check caught every drop of 70% or more, 2 of 9 at 55%, and none at 40% or below. Small test; low-volume events are noisier.
+- **Sample shop:** the full audit finds all 9 planted bugs, plus the knock-on findings the [answer key](samples/README.md#expected-findings-the-answer-key) lists, and nothing else. A test (`tests/test_shop_audit.py`) runs this on every change, so a new false alarm or a missed bug fails the tests.
+- **Low-volume check:** tested by planting drops in real GA4 daily counts (9 per size, 3 healthy events). It caught every drop of 70% or more, 2 of 9 at 55%, and none at 40% or below. Small test; low-volume events are noisier.
+
+## Try it on the sample shop
+```
+pip install -r requirements.txt
+python samples/make_shop_db.py
+```
+Then set these in `settings.toml`:
+```
+source = "duckdb"
+plan_dir = "samples/shop_plan"
+start_date = "20260101"
+end_date = "20260331"
+```
+and run `streamlit run streamlit_app.py` for the app, or `python run_checks.py` for a summary in the terminal. Compare what it finds with the [answer key](samples/README.md#expected-findings-the-answer-key). Drafting tickets needs an `ANTHROPIC_API_KEY` environment variable.
 
 ## Repo layout
 - `queries/manual/`: the SQL from the manual audit, fixed to the GA4 sample so the findings can be reproduced. 07 is missing because it became the field coverage check and moved to `queries/checks/`
-- `queries/checks/`: the SQL the automated checks run. Reads the table and date range from `settings.toml`
+- `queries/checks/`: the SQL the BigQuery checks run. Reads the table and date range from `settings.toml`
 - `findings/`: audit tickets and supporting results
-- `tracking_plan/`: the plan the data is checked against
+- `tracking_plan/`: the GA4 plan the data is checked against
+- `samples/`: builds the sample shop database, with its tracking plan and answer key
+- `settings.toml`: which data source, table or database, and date range to audit, and the project billed for BigQuery queries
+- `settings.py`: reads and writes `settings.toml`
+- `checks.py`: the checks, as pure functions with no database code
+- `run_checks.py`: runs the checks on BigQuery, or passes to `run_duck.py` when the source is DuckDB
+- `run_duck.py`: runs the checks on DuckDB
+- `duck.py`: the DuckDB counts, one query per event table
 - `bq.py`: runs SQL files in BigQuery from Python
-- `tests/`: pytest unit tests
-- `planted_bugs.py`: tests the checks against bugs planted on purpose
-- `ai_drafts/`: sample tickets drafted by Claude from real check results
-- `settings.toml`: which GA4 export and date range to audit, and the project billed for queries
-- `checks.py`: the checks, as pure functions with no BigQuery
-- `build_sql.py`: writes SQL from the tracking plan (items coverage, daily coverage and co-missing counts), so new plan fields are checked without editing queries
-- `run_checks.py`: runs the checks on BigQuery (the part a new data source replaces)
+- `build_sql.py`: writes BigQuery SQL from the tracking plan (items coverage, daily coverage and co-missing counts), so new plan fields are checked without editing queries
 - `plan.py`: reads the tracking plan files
 - `describe.py`: turns check results into problem descriptions for Claude
 - `ai_tickets.py`: drafts tickets with Claude and flags unsupported numbers
+- `ai_drafts/`: sample tickets drafted by Claude from real check results
 - `streamlit_app.py`: starts the app and its sidebar
 - `app_pages/`: the Setup, Results and Tickets pages
+- `demo/`: the saved GA4 run the live demo shows
 - `.streamlit/config.toml`: the app's theme
+- `planted_bugs.py`: tests the low-volume check against bugs planted on purpose
+- `tests/`: pytest tests, including the full audit on the sample shop. Run with `python -m pytest`
 
 ## Tech
-SQL (BigQuery), GA4, Python (pandas), pytest, Claude API, Streamlit
+SQL (BigQuery, DuckDB), GA4, Python (pandas, SciPy), pytest, Claude API, Streamlit
+
+## Built with Claude Code
+I wrote the code. I used [Claude Code](https://claude.com/claude-code) as a pair programmer: it assisted me through each step, checked my code, and ran code reviews that I then fixed.

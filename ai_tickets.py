@@ -6,7 +6,6 @@ from pathlib import Path
 import anthropic
 import pandas as pd
 
-from bq import load_settings
 from checks import split_low_days
 from describe import (
     describe_dependency_breaks,
@@ -21,6 +20,7 @@ from describe import (
 )
 from plan import load_event_severities, load_event_uses, load_field_uses, load_holidays
 from run_checks import run_all_checks
+from settings import load_settings
 
 SYSTEM_PROMPT = """
 You write data quality tickets from the results of automated tracking checks. The checks have already run and detected the problem. You do not run anything and you cannot see the underlying data, so you only know what is in the input.
@@ -131,7 +131,7 @@ def describe_all(results: dict) -> dict[str, list[str]]:
             describe_low_days_together(together, severities, holidays, event_uses)
             + describe_low_days_by_event(separate, together, results["missing_days"], severities, holidays, event_uses)
         ),
-        "dependency_breaks": describe_dependency_breaks(results["dependency_breaks"], event_uses),
+        "dependency_breaks": describe_dependency_breaks(results["dependency_breaks"], event_uses, period),
         "repeated_item_counts": describe_repeated_item_counts(
             results["repeated_item_counts"], event_uses, results["item_count_events_checked"], period,
         ),

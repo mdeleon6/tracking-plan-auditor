@@ -117,7 +117,8 @@ def describe_field_gaps(gaps: pd.DataFrame, uses: dict[tuple[str, str], str], co
         for _, pair in linked.iterrows():
             lines.append(
                 f"Records missing both {pair['field_a']} and {pair['field_b']}: {pair['missing_both']} "
-                f"({pair['field_a']} missing on {pair['missing_a']}, {pair['field_b']} missing on {pair['missing_b']})."
+                f"({pair['field_a']} missing on {pair['missing_a']}, {pair['field_b']} missing on {pair['missing_b']}; "
+                f"about {round(pair['expected'])} expected if they went missing independently)."
             )
         lines.extend(describe_coverage_drops(drops, event_name, fields))
         if shifts is not None:
@@ -143,19 +144,22 @@ def describe_coverage_drops(drops: pd.DataFrame, event_name: str, fields: set[st
         missing_on_days = int((days["total"] - days["present"]).sum())
         text = f"(typical daily coverage {typical}%, {missing_on_days} missing records on these days): " + "; ".join(parts)
         by_text.setdefault(text, []).append(field)
-    lines = [f"Days when coverage was more than {round(max_drop * 100)} percentage points below the field's typical daily coverage:"]
+    lines = [
+        f"Days when coverage was more than {round(max_drop * 100)} percentage points below the field's typical daily coverage, "
+        "and the drop was too large to be chance at that day's volume (checked with a binomial test, corrected for the number of days and fields checked):",
+    ]
     for text, names in by_text.items():
         lines.append(f"- {', '.join(names)} {text}")
     return lines
 
 
 def describe_coverage_shifts(shifts: pd.DataFrame, event_name: str, fields: set[str], window: int = 7, max_drop: float = 0.10) -> list[str]:
-    """Write lines listing days when coverage fell well below the previous days' median."""
+    """Write lines listing days when coverage fell well below the previous days combined."""
     rows = shifts[(shifts["event_name"] == event_name) & shifts["field_name"].isin(fields)]
     if rows.empty:
         return []
     lines = [
-        f"Days when coverage was more than {round(max_drop * 100)} percentage points below the median of the previous {window} days with data. "
+        f"Days when coverage was more than {round(max_drop * 100)} percentage points below the previous {window} days with data combined, and too large to be chance at that day's volume (binomial test, corrected for the number of days checked). "
         "A flagged day can mark where a lasting change starts: once the lower level becomes normal, later days are not flagged.",
     ]
     for _, row in rows.iterrows():
@@ -165,10 +169,10 @@ def describe_coverage_shifts(shifts: pd.DataFrame, event_name: str, fields: set[
         if pd.isna(row["after"]):
             after = "none in the data"
         elif row["after"] >= row["before"] - max_drop:
-            after = f"{round(row['after'] * 100, 1)}%, back within {round(max_drop * 100)} points of the previous median"
+            after = f"{round(row['after'] * 100, 1)}%, back within {round(max_drop * 100)} points of the previous {window} days combined"
         else:
-            after = f"{round(row['after'] * 100, 1)}%, still more than {round(max_drop * 100)} points below the previous median"
-        lines.append(f"- {row['field_name']} on {day}: {row['present']} of {row['total']} ({coverage}%), previous {window} days' median {before}%, next day with data {after}")
+            after = f"{round(row['after'] * 100, 1)}%, still more than {round(max_drop * 100)} points below the previous {window} days combined"
+        lines.append(f"- {row['field_name']} on {day}: {row['present']} of {row['total']} ({coverage}%), previous {window} days combined {before}%, next day with data {after}")
     return lines
 
 
@@ -203,22 +207,30 @@ def describe_type_mismatches(mismatches: pd.DataFrame, uses: dict[tuple[str, str
     return problems
 
 
-def describe_dependency_breaks(breaks: pd.DataFrame, uses: dict[str, str]) -> list[str]:
-    """Write one problem description per event that fired more often than the event it requires."""
+def describe_dependency_breaks(breaks: pd.DataFrame, uses: dict[str, str], period: str) -> list[str]:
+    """Write one problem description per event pair, listing the days the event fired more often than the event it requires."""
     problems = []
-    for _, row in breaks.iterrows():
-        event, required = row["event_name"], row["requires"]
+    for (event, required), days in breaks.groupby(["event_name", "requires"]):
+        stretches = [format_stretch(start, end) for start, end in group_consecutive_dates(set(days["event_date"]))]
+        event_total, required_total = int(days["event_count"].sum()), int(days["required_count"].sum())
         lines = [
-            "Check: event dependencies. A pair is flagged when an event fires more often over the period than the event it requires.",
+            "Check: event dependencies. A day is flagged when an event fires more often that day than the event it requires, "
+            "by more than chance allows given how the two events compare over the whole period (binomial test, corrected for the number of days checked).",
+            f"Data period: {period}. Every day with data in the period was checked; days not listed had no break.",
             f"Event: {event}",
-            f"Requires: {required}, because {row['reason']}.",
-            f"{event} fired {row['event_count']} times. {required} fired {row['required_count']} times.",
+            f"Requires: {required}, because {days['reason'].iloc[0]}.",
+            f"Days flagged: {len(days)} ({'; '.join(stretches)}).",
+            f"On those days {event} fired {event_total} times and {required} fired {required_total} times.",
         ]
-        if row["required_count"] > 0:
-            times = round(row["event_count"] / row["required_count"], 1)
-            lines.append(f"{event} fired {times} times as often as {required}.")
+        if required_total > 0:
+            lines.append(f"{event} fired {round(event_total / required_total, 1)} times as often as {required} on those days.")
         else:
-            lines.append(f"{required} never fired.")
+            lines.append(f"{required} never fired on those days.")
+        lines.append(f"Over the whole data period {event} fired {days['event_total'].iloc[0]} times and {required} fired {days['required_total'].iloc[0]} times.")
+        if len(days) <= 10:
+            for row in days.itertuples():
+                day = format_day(pd.to_datetime(row.event_date, format="%Y%m%d"))
+                lines.append(f"- {day}: {event} {row.event_count}, {required} {row.required_count}")
         lines.append(f"Used in, according to the tracking plan: {event}: {uses.get(event, 'not listed')}; {required}: {uses.get(required, 'not listed')}.")
         problems.append("\n".join(lines))
     return problems

@@ -1,0 +1,10 @@
+event_name,category,description,status,severity_if_missing,used_in
+session_start,automatic,fires when the session begins,active,high,"sessions, conversion rate per session"
+page_view,enhanced,when a page is loaded,active,medium,"page views, top pages"
+view_item,ecommerce,when the user views an item,active,medium,"product views, view-to-cart rate"
+add_to_cart,ecommerce,when the user adds an item to their cart,active,high,"add-to-cart rate, checkout funnel"
+begin_checkout,ecommerce,when the user begins the checkout process,active,high,"checkout funnel, checkout conversion rate"
+add_payment_info,ecommerce,when the user adds payment information,active,high,"checkout funnel, checkout conversion rate"
+purchase,ecommerce,when the user makes a purchase,active,high,"orders, revenue, conversion rate"
+refund,ecommerce,when the user receives a refund,active,high,"refunds, net revenue"
+checkout_progress,ecommerce,this event is retired and replaced by `add_payment_info`,deprecated,,

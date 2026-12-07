@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from bq import fill_settings, load_settings, load_sql, run_query
+from bq import fill_settings, load_sql, run_query
 from build_sql import (
     co_missing_sql,
     daily_coverage_sql,
@@ -16,16 +16,20 @@ from build_sql import (
 )
 from checks import (
     audit_events,
+    check_has_data,
     find_coverage_drops,
     find_coverage_shifts,
     find_dependency_breaks,
     find_field_gaps,
+    find_linked_gaps,
     find_low_days,
     find_missing_days,
     find_repeated_item_counts,
     find_type_mismatches,
 )
 from plan import load_dependencies, load_events_plan, load_field_plan
+from run_duck import run_all_checks_duckdb
+from settings import load_settings
 
 QUERIES = Path(__file__).parent / "queries" / "checks"
 SNAPSHOT = Path(__file__).parent / "demo" / "results.pkl"
@@ -61,8 +65,8 @@ def items_coverage(plan: pd.DataFrame, measured_per: str) -> pd.DataFrame:
     return run_query(fill_settings(build(fields))).assign(measured_per=measured_per)
 
 
-def run_field_check() -> pd.DataFrame:
-    """Compare the field plan with field coverage in BigQuery."""
+def run_field_check(observed: set[str]) -> pd.DataFrame:
+    """Compare the field plan with field coverage in BigQuery, for the events that arrived."""
     plan = load_field_plan()
     coverage = pd.concat([
         query("event_params_coverage.sql").assign(measured_per="event"),
@@ -76,7 +80,7 @@ def run_field_check() -> pd.DataFrame:
         & (plan["location"].isin(["event_params", "items", "ecommerce", "geo", "device", "top_level"]))
         & (plan["status"] == "active")
     ][["event_name", "field_name", "location", "measured_per"]]
-    return find_field_gaps(required, coverage)
+    return find_field_gaps(required, coverage, observed=observed)
 
 
 def per_event_fields(event: str) -> pd.DataFrame:
@@ -129,7 +133,7 @@ def run_dependency_check(daily: pd.DataFrame) -> pd.DataFrame:
     """Find events that fired more often than the event they require."""
     dependencies = load_dependencies()
     if dependencies is None:
-        return pd.DataFrame(columns=["event_name", "requires", "reason", "event_count", "required_count"])
+        return pd.DataFrame(columns=["event_date", "event_name", "requires", "reason", "event_count", "required_count"])
     return find_dependency_breaks(daily, dependencies)
 
 
@@ -140,19 +144,25 @@ def run_item_count_check() -> tuple[pd.DataFrame, set[str]]:
 
 
 def run_all_checks() -> dict:
-    """Run every check and return the results together."""
+    """Run every check on the source set in settings.toml and return the results together."""
+    settings = load_settings()
+    if settings["source"] == "duckdb":
+        return run_all_checks_duckdb()
     daily = daily_event_counts()
+    check_has_data(daily, settings["start_date"], settings["end_date"])
     repeated, checked = run_item_count_check()
+    purchases = int(daily.loc[daily["event_name"] == "purchase", "event_count"].sum())
     return {
         "events": run_event_check(),
-        "field_gaps": run_field_check(),
-        "co_missing": run_co_missing_check(),
+        "field_gaps": run_field_check(set(daily["event_name"])),
+        "co_missing": find_linked_gaps(run_co_missing_check(), purchases),
         "coverage_drops": run_coverage_drop_check(),
         "coverage_shifts": run_coverage_shift_check(),
         "type_mismatches": run_type_check(),
         "dependency_breaks": run_dependency_check(daily),
         "repeated_item_counts": repeated,
         "item_count_events_checked": checked,
+        "not_run": {},
         "daily_event_counts": daily,
         "missing_days": find_missing_days(daily),
         "low_days": find_low_days(daily),

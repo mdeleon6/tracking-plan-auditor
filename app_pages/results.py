@@ -20,7 +20,13 @@ st.title("Results")
 if DEMO:
     st.info("Demo: a saved run on Google's public GA4 sample, Nov 1, 2020 to Jan 31, 2021.", icon=":material/info:")
 if st.button("Run audit", type="primary", icon=":material/play_arrow:"):
-    st.session_state["results"] = load_results()
+    try:
+        st.session_state["results"] = load_results()
+    except ValueError as error:
+        for key in ("results", "drafts"):
+            st.session_state.pop(key, None)
+        st.error(str(error), icon=":material/error:")
+        st.stop()
     st.session_state.pop("drafts", None)
 
 if "results" not in st.session_state:
@@ -75,6 +81,8 @@ with fields:
             "missing_a": st.column_config.NumberColumn("Missing A"),
             "missing_b": st.column_config.NumberColumn("Missing B"),
             "missing_both": st.column_config.NumberColumn("Missing both"),
+            "expected": st.column_config.NumberColumn("Expected by chance", format="%.1f"),
+            "chance": st.column_config.NumberColumn("Chance", format="%.1e", help="How likely this many shared gaps are if the two fields went missing independently."),
         },
     )
 with coverage:
@@ -156,11 +164,12 @@ with types:
 with rules:
     st.subheader("Events that outnumber the event they require")
     st.dataframe(
-        results["dependency_breaks"],
+        with_dates(results["dependency_breaks"]),
         hide_index=True,
         alt="Events that outnumber the event they require",
-        column_order=["event_name", "event_count", "requires", "required_count", "reason"],
+        column_order=["event_date", "event_name", "event_count", "requires", "required_count", "reason"],
         column_config={
+            "event_date": st.column_config.DateColumn("Date", format="MMM D, YYYY"),
             "event_name": "Event",
             "event_count": st.column_config.NumberColumn("Count"),
             "requires": "Requires",
@@ -169,17 +178,21 @@ with rules:
         },
     )
     st.subheader("Events where most records carry the same product count")
-    st.dataframe(
-        results["repeated_item_counts"],
-        hide_index=True,
-        alt="Events where most records carry the same product count",
-        column_order=["event_name", "items_in_event", "events", "total", "share", "max_items"],
-        column_config={
-            "event_name": "Event",
-            "items_in_event": st.column_config.NumberColumn("Products per record"),
-            "events": st.column_config.NumberColumn("Records"),
-            "total": st.column_config.NumberColumn("All records"),
-            "share": st.column_config.NumberColumn("Share", format="percent"),
-            "max_items": st.column_config.NumberColumn("Most products seen"),
-        },
-    )
+    not_run = results.get("not_run", {})
+    if "repeated_item_counts" in not_run:
+        st.info(f"Not run on this data: {not_run['repeated_item_counts']}", icon=":material/info:")
+    else:
+        st.dataframe(
+            results["repeated_item_counts"],
+            hide_index=True,
+            alt="Events where most records carry the same product count",
+            column_order=["event_name", "items_in_event", "events", "total", "share", "max_items"],
+            column_config={
+                "event_name": "Event",
+                "items_in_event": st.column_config.NumberColumn("Products per record"),
+                "events": st.column_config.NumberColumn("Records"),
+                "total": st.column_config.NumberColumn("All records"),
+                "share": st.column_config.NumberColumn("Share", format="percent"),
+                "max_items": st.column_config.NumberColumn("Most products seen"),
+            },
+        )

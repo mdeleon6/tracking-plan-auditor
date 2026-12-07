@@ -1,8 +1,10 @@
 import pandas as pd
+import pytest
 
 from ai_tickets import find_unsupported_numbers
 from checks import (
     audit_events,
+    check_has_data,
     compare_events,
     daily_field_coverage,
     find_coverage_drops,
@@ -10,6 +12,7 @@ from checks import (
     find_dependency_breaks,
     find_deprecated_events,
     find_field_gaps,
+    find_linked_gaps,
     find_low_days,
     find_missing_days,
     find_repeated_item_counts,
@@ -30,6 +33,27 @@ from describe import (
     format_day_with_holiday,
     group_consecutive_dates,
 )
+
+
+def test_stops_with_a_clear_message_when_no_data_is_in_the_date_range():
+    daily = pd.DataFrame(columns=["event_date", "event_name", "event_count"])
+
+    with pytest.raises(ValueError, match="No records between"):
+        check_has_data(daily, "20201101", "20210131")
+
+
+def test_field_gaps_skip_events_that_never_arrived():
+    required = pd.DataFrame({
+        "event_name": ["purchase", "refund"],
+        "field_name": ["value", "transaction_id"],
+        "location": ["column", "column"],
+        "measured_per": ["event", "event"],
+    })
+    coverage = pd.DataFrame({"event_name": ["purchase"], "field_name": ["value"], "coverage_rate": [0.5], "measured_per": ["event"]})
+
+    gaps = find_field_gaps(required, coverage, observed={"purchase"})
+
+    assert list(gaps["event_name"]) == ["purchase"]
 
 
 def test_finds_missing_and_unplanned_events():
@@ -139,6 +163,7 @@ def test_groups_fields_with_same_event_and_rate():
         "missing_a": [8, 3],
         "missing_b": [27, 3],
         "missing_both": [8, 3],
+        "expected": [0.5, 0.2],
     })
     drops = pd.DataFrame(
         columns=["event_name", "field_name", "event_date", "present", "total", "typical"])
@@ -355,10 +380,25 @@ def test_describes_coverage_drops_as_stretches():
     assert "- value (typical daily coverage 95.0%, 22 missing records on these days): Jan 26, 2021 to Jan 27, 2021: 3 of 20 (15.0%); Jan 30, 2021: 0 of 5 (0.0%)" in lines
 
 
+def test_coverage_drops_ignore_dips_likely_by_chance_on_small_days():
+    normal_days = [f"202101{day:02d}" for day in range(1, 21)]
+    counts = pd.DataFrame({
+        "event_date": normal_days + ["20210121", "20210122"],
+        "field_name": ["x"] * 22,
+        "present": [90] * 20 + [7, 700],
+        "total": [100] * 20 + [10, 1000],
+    })
+
+    drops = find_coverage_drops(counts, ["x"])
+
+    assert list(drops["event_date"]) == ["20210122"]
+
+
 def test_flags_event_firing_more_than_the_event_it_requires():
     daily = pd.DataFrame({
         "event_name": ["view_item_list", "select_item", "begin_checkout", "purchase"],
         "event_count": [10, 400, 100, 20],
+        "event_date": ["20201201", "20201201", "20201201", "20201201"],
     })
     dependencies = pd.DataFrame({
         "event_name": ["select_item", "purchase"],
@@ -370,18 +410,65 @@ def test_flags_event_firing_more_than_the_event_it_requires():
     assert list(breaks["event_name"]) == ["select_item"]
 
 
+def test_flags_dependency_break_on_one_day_even_when_totals_are_fine():
+    daily = pd.DataFrame({
+        "event_date": ["20260120", "20260120", "20260122", "20260122"],
+        "event_name": ["begin_checkout", "add_payment_info", "begin_checkout", "add_payment_info"],
+        "event_count": [80, 108, 500, 60],
+    })
+    dependencies = pd.DataFrame({
+        "event_name": ["add_payment_info"],
+        "requires": ["begin_checkout"],
+        "reason": ["payment details are entered during checkout"],
+    })
+
+    breaks = find_dependency_breaks(daily, dependencies)
+
+    assert list(breaks["event_date"]) == ["20260120"]
+    assert list(breaks["event_count"]) == [108]
+    assert list(breaks["required_count"]) == [80]
+
+
+def test_dependency_check_ignores_small_overshoots_on_quiet_days():
+    daily = pd.DataFrame({
+        "event_date": ["20260101", "20260101", "20260102", "20260102"],
+        "event_name": ["purchase", "begin_checkout", "purchase", "begin_checkout"],
+        "event_count": [3, 2, 10, 30],
+    })
+    dependencies = pd.DataFrame({"event_name": ["purchase"], "requires": ["begin_checkout"], "reason": ["checkout comes first"]})
+
+    assert find_dependency_breaks(daily, dependencies).empty
+
+
+def test_dependency_check_ignores_one_stray_record_of_an_event_that_rarely_fires():
+    days = [f"202601{day:02d}" for day in range(1, 21)]
+    daily = pd.DataFrame({
+        "event_date": [day for day in days for _ in (0, 1)],
+        "event_name": ["purchase", "begin_checkout"] * 20,
+        "event_count": [0, 5] * 19 + [1, 0],
+    })
+    dependencies = pd.DataFrame({"event_name": ["purchase"], "requires": ["begin_checkout"], "reason": ["checkout comes first"]})
+
+    assert find_dependency_breaks(daily, dependencies).empty
+
+
 def test_describes_dependency_break_with_ratio():
     breaks = pd.DataFrame({
         "event_name": ["select_item"],
+        "event_date": ["20201201"],
         "requires": ["view_item_list"],
         "reason": ["an item can only be selected from a list that was shown"],
         "event_count": [400],
         "required_count": [10],
+        "event_total": [900],
+        "required_total": [500],
     })
 
-    problem = describe_dependency_breaks(breaks, {})[0]
+    problem = describe_dependency_breaks(breaks, {}, "Dec 1, 2020")[0]
 
-    assert "select_item fired 40.0 times as often as view_item_list." in problem
+    assert "Over the whole data period select_item fired 900 times and view_item_list fired 500 times." in problem
+
+    assert "select_item fired 40.0 times as often as view_item_list on those days." in problem
     assert "Used in, according to the tracking plan: select_item: not listed" in problem
 
 
@@ -419,8 +506,8 @@ def test_coverage_shifts_flag_the_start_of_a_lasting_drop():
     counts = pd.DataFrame({
         "event_date": ["20201201", "20201202", "20201203", "20201204", "20201205"],
         "field_name": ["quantity"] * 5,
-        "present": [2, 2, 1, 1, 1],
-        "total": [2, 2, 2, 2, 2],
+        "present": [95, 95, 60, 60, 60],
+        "total": [100, 100, 100, 100, 100],
     })
 
     shifts = find_coverage_shifts(counts, ["quantity"], window=2)
@@ -442,7 +529,7 @@ def test_describes_coverage_shifts():
 
     lines = describe_coverage_shifts(shifts, "add_to_cart", {"quantity"})
 
-    assert "- quantity on Dec 9, 2020: 57 of 100 (57.0%), previous 7 days' median 88.6%, next day with data 58.0%, still more than 10 points below the previous median" in lines
+    assert "- quantity on Dec 9, 2020: 57 of 100 (57.0%), previous 7 days combined 88.6%, next day with data 58.0%, still more than 10 points below the previous 7 days combined" in lines
 
 
 def test_describes_event_audit():
@@ -517,3 +604,25 @@ def test_field_gaps_mark_fields_that_never_appear():
 
     assert list(gaps["never_seen"]) == [False, True]
     assert list(gaps["coverage_rate"]) == [0.5, 0.0]
+
+
+def test_linked_gaps_keep_only_pairs_missing_together_more_than_chance():
+    co_missing = pd.DataFrame({
+        "event_name": ["purchase"] * 2,
+        "field_a": ["value", "value"],
+        "field_b": ["currency", "shipping_tier"],
+        "missing_a": [179, 179],
+        "missing_b": [179, 364],
+        "missing_both": [179, 21],
+    })
+
+    linked = find_linked_gaps(co_missing, total=3756)
+
+    assert list(linked["field_b"]) == ["currency"]
+
+
+def test_coverage_checks_return_empty_tables_when_no_fields_are_planned():
+    counts = pd.DataFrame(columns=["event_date", "field_name", "present", "total"])
+
+    assert find_coverage_drops(counts, []).empty
+    assert find_coverage_shifts(counts, []).empty
