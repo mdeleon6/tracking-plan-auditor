@@ -154,12 +154,12 @@ def describe_coverage_drops(drops: pd.DataFrame, event_name: str, fields: set[st
 
 
 def describe_coverage_shifts(shifts: pd.DataFrame, event_name: str, fields: set[str], window: int = 7, max_drop: float = 0.10) -> list[str]:
-    """Write lines listing days when coverage fell well below the previous days' median."""
+    """Write lines listing days when coverage fell well below the previous days combined."""
     rows = shifts[(shifts["event_name"] == event_name) & shifts["field_name"].isin(fields)]
     if rows.empty:
         return []
     lines = [
-        f"Days when coverage was more than {round(max_drop * 100)} percentage points below the median of the previous {window} days with data. "
+        f"Days when coverage was more than {round(max_drop * 100)} percentage points below the previous {window} days with data combined, and too large to be chance at that day's volume (binomial test, corrected for the number of days checked). "
         "A flagged day can mark where a lasting change starts: once the lower level becomes normal, later days are not flagged.",
     ]
     for _, row in rows.iterrows():
@@ -169,10 +169,10 @@ def describe_coverage_shifts(shifts: pd.DataFrame, event_name: str, fields: set[
         if pd.isna(row["after"]):
             after = "none in the data"
         elif row["after"] >= row["before"] - max_drop:
-            after = f"{round(row['after'] * 100, 1)}%, back within {round(max_drop * 100)} points of the previous median"
+            after = f"{round(row['after'] * 100, 1)}%, back within {round(max_drop * 100)} points of the previous {window} days combined"
         else:
-            after = f"{round(row['after'] * 100, 1)}%, still more than {round(max_drop * 100)} points below the previous median"
-        lines.append(f"- {row['field_name']} on {day}: {row['present']} of {row['total']} ({coverage}%), previous {window} days' median {before}%, next day with data {after}")
+            after = f"{round(row['after'] * 100, 1)}%, still more than {round(max_drop * 100)} points below the previous {window} days combined"
+        lines.append(f"- {row['field_name']} on {day}: {row['present']} of {row['total']} ({coverage}%), previous {window} days combined {before}%, next day with data {after}")
     return lines
 
 

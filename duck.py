@@ -6,8 +6,12 @@ import pandas as pd
 
 
 def event_tables(con: duckdb.DuckDBPyConnection) -> list[str]:
-    """Return the name of every event table in the database."""
-    tables = con.sql("SELECT table_name FROM information_schema.tables WHERE table_type = 'BASE TABLE' ORDER BY table_name").df()
+    """Return every table in the default schema that has an event_date column, so tables like users are skipped."""
+    tables = con.sql(
+        "SELECT table_name FROM information_schema.columns "
+        "WHERE column_name = 'event_date' AND table_schema = current_schema() "
+        "ORDER BY table_name"
+    ).df()
     return tables["table_name"].tolist()
 
 
@@ -31,6 +35,8 @@ def daily_event_counts(con: duckdb.DuckDBPyConnection, start_date: str, end_date
         GROUP BY 1"""
         for table in event_tables(con)
     ]
+    if not parts:
+        return pd.DataFrame(columns=["event_date", "event_name", "event_count"])
     return con.sql(" UNION ALL ".join(parts) + " ORDER BY event_date, event_name").df()
 
 

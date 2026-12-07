@@ -26,8 +26,14 @@ NO_ITEM_CHECK = pd.DataFrame(columns=["event_name", "items_in_event", "events", 
 
 
 def connect() -> duckdb.DuckDBPyConnection:
-    """Open the DuckDB file named in settings.toml, read-only."""
-    return duckdb.connect(str(ROOT / load_settings()["database"]), read_only=True)
+    """Open the DuckDB file named in settings.toml, read-only, or explain how to get it if it is missing."""
+    path = ROOT / load_settings()["database"]
+    if not path.exists():
+        raise ValueError(
+            f"No database at {path}. Check the database setting, "
+            "or build the shop sample with: python samples/make_shop_db.py"
+        )
+    return duckdb.connect(str(path), read_only=True)
 
 
 def required_columns() -> pd.DataFrame:
@@ -49,16 +55,15 @@ def run_all_checks_duckdb() -> dict:
     check_has_data(daily, start, end)
     purchases = int(daily.loc[daily["event_name"] == "purchase", "event_count"].sum())
     purchase_daily = duck.daily_coverage(con, [("purchase", field) for field in purchase_fields], start, end)
-    cart_daily = duck.daily_coverage(con, [("add_to_cart", "quantity")], start, end)
     dependencies = load_dependencies()
     return {
         "events": audit_events(load_events_plan(), set(daily["event_name"])),
         "field_gaps": find_field_gaps(fields[["event_name", "field_name", "location", "measured_per"]], duck.field_coverage(con, pairs, start, end)),
         "co_missing": find_linked_gaps(duck.co_missing(con, "purchase", purchase_fields, start, end), purchases),
         "coverage_drops": find_coverage_drops(purchase_daily, purchase_fields, min_records=min_records).assign(event_name="purchase"),
-        "coverage_shifts": find_coverage_shifts(cart_daily, ["quantity"], min_records=min_records).assign(event_name="add_to_cart"),
+        "coverage_shifts": find_coverage_shifts(purchase_daily, purchase_fields, min_records=min_records).assign(event_name="purchase"),
         "type_mismatches": NO_TYPE_CHECK,
-        "dependency_breaks": find_dependency_breaks(daily, dependencies) if dependencies is not None else pd.DataFrame(columns=["event_name", "requires", "reason", "event_count", "required_count"]),
+        "dependency_breaks": find_dependency_breaks(daily, dependencies) if dependencies is not None else pd.DataFrame(columns=["event_date", "event_name", "requires", "reason", "event_count", "required_count"]),
         "repeated_item_counts": NO_ITEM_CHECK,
         "item_count_events_checked": set(),
         "daily_event_counts": daily,

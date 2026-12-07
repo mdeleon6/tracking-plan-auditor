@@ -51,7 +51,7 @@ def find_field_gaps(
 
 def daily_field_coverage(counts: pd.DataFrame, field: str) -> pd.DataFrame:
     """Return each day's count of events with the field, total events, and coverage, from the daily coverage table."""
-    daily = counts[counts["field_name"] == field][["event_date", "present", "total"]].sort_values("event_date")
+    daily = counts[counts["field_name"] == field][["event_date", "present", "total"]].astype({"present": int, "total": int}).sort_values("event_date")
     daily["coverage"] = daily["present"] / daily["total"]
     return daily.reset_index(drop=True)
 
@@ -64,6 +64,8 @@ def find_coverage_drops(
     alpha: float = 0.05,
 ) -> pd.DataFrame:
     """Return days when a field's coverage is more than max_drop below typical and too low to be chance, after a Bonferroni correction."""
+    if not fields:
+        return pd.DataFrame(columns=["event_date", "field_name", "present", "total", "coverage"])
     drops = []
     tests = 0
     for field in fields:
@@ -79,16 +81,31 @@ def find_coverage_drops(
     return drops[drops["chance"] < alpha / max(tests, 1)]
 
 
-def find_coverage_shifts(counts: pd.DataFrame, fields: list[str], window: int = 7, max_drop: float = 0.10, min_records: int = 1) -> pd.DataFrame:
-    """Return days when a field's coverage is more than max_drop below its median over the previous window days."""
+def find_coverage_shifts(
+    counts: pd.DataFrame,
+    fields: list[str],
+    window: int = 7,
+    max_drop: float = 0.10,
+    min_records: int = 1,
+    alpha: float = 0.05,
+) -> pd.DataFrame:
+    """Return days when a field's coverage is more than max_drop below the previous window days combined and too low to be chance, after a Bonferroni correction."""
+    if not fields:
+        return pd.DataFrame(columns=["event_date", "field_name", "present", "total", "coverage"])
     shifts = []
+    tests = 0
     for field in fields:
         daily = daily_field_coverage(counts, field)
-        daily["before"] = daily["coverage"].shift(1).rolling(window, min_periods=window).median()
+        present_before = daily["present"].shift(1).rolling(window, min_periods=window).sum()
+        total_before = daily["total"].shift(1).rolling(window, min_periods=window).sum()
+        daily["before"] = present_before / total_before
         daily["after"] = daily["coverage"].shift(-1)
-        low = daily[(daily["total"] >= min_records) & (daily["coverage"] < daily["before"] - max_drop)]
-        shifts.append(low.assign(field_name=field))
-    return pd.concat(shifts, ignore_index=True)
+        checked = daily[(daily["total"] >= min_records) & daily["before"].notna()]
+        tests += len(checked)
+        checked = checked.assign(chance=binom.cdf(checked["present"], checked["total"], checked["before"]))
+        shifts.append(checked[checked["coverage"] < checked["before"] - max_drop].assign(field_name=field))
+    shifts = pd.concat(shifts, ignore_index=True)
+    return shifts[shifts["chance"] < alpha / max(tests, 1)]
 
 
 def find_linked_gaps(co_missing: pd.DataFrame, total: int, alpha: float = 0.05) -> pd.DataFrame:

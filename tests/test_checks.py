@@ -465,8 +465,8 @@ def test_coverage_shifts_flag_the_start_of_a_lasting_drop():
     counts = pd.DataFrame({
         "event_date": ["20201201", "20201202", "20201203", "20201204", "20201205"],
         "field_name": ["quantity"] * 5,
-        "present": [2, 2, 1, 1, 1],
-        "total": [2, 2, 2, 2, 2],
+        "present": [95, 95, 60, 60, 60],
+        "total": [100, 100, 100, 100, 100],
     })
 
     shifts = find_coverage_shifts(counts, ["quantity"], window=2)
@@ -488,7 +488,7 @@ def test_describes_coverage_shifts():
 
     lines = describe_coverage_shifts(shifts, "add_to_cart", {"quantity"})
 
-    assert "- quantity on Dec 9, 2020: 57 of 100 (57.0%), previous 7 days' median 88.6%, next day with data 58.0%, still more than 10 points below the previous median" in lines
+    assert "- quantity on Dec 9, 2020: 57 of 100 (57.0%), previous 7 days combined 88.6%, next day with data 58.0%, still more than 10 points below the previous 7 days combined" in lines
 
 
 def test_describes_event_audit():
@@ -578,3 +578,10 @@ def test_linked_gaps_keep_only_pairs_missing_together_more_than_chance():
     linked = find_linked_gaps(co_missing, total=3756)
 
     assert list(linked["field_b"]) == ["currency"]
+
+
+def test_coverage_checks_return_empty_tables_when_no_fields_are_planned():
+    counts = pd.DataFrame(columns=["event_date", "field_name", "present", "total"])
+
+    assert find_coverage_drops(counts, []).empty
+    assert find_coverage_shifts(counts, []).empty

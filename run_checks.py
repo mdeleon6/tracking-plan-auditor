@@ -132,7 +132,7 @@ def run_dependency_check(daily: pd.DataFrame) -> pd.DataFrame:
     """Find events that fired more often than the event they require."""
     dependencies = load_dependencies()
     if dependencies is None:
-        return pd.DataFrame(columns=["event_name", "requires", "reason", "event_count", "required_count"])
+        return pd.DataFrame(columns=["event_date", "event_name", "requires", "reason", "event_count", "required_count"])
     return find_dependency_breaks(daily, dependencies)
 
 

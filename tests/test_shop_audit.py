@@ -67,5 +67,7 @@ def test_dependency_breaks(results):
     ]
 
 
-def test_no_coverage_shifts(results):
-    assert results["coverage_shifts"].empty
+def test_coverage_shifts(results):
+    shifts = results["coverage_shifts"]
+    assert set(shifts["field_name"]) == {"transaction_id"}
+    assert list(shifts["event_date"]) == ["20260223", "20260224", "20260225", "20260226", "20260227"]
