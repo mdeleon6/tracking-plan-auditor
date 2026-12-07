@@ -3,6 +3,15 @@ import pandas as pd
 from scipy.stats import binom, hypergeom
 
 
+def check_has_data(daily: pd.DataFrame, start_date: str, end_date: str) -> None:
+    """Stop the audit if no events fall between the dates, since every check would report false problems."""
+    if daily.empty:
+        raise ValueError(
+            f"No records between {start_date} and {end_date}. "
+            "Check that the dates in Setup cover the data you are auditing."
+        )
+
+
 def compare_events(planned: set[str], observed: set[str]) -> dict[str, set[str]]:
     """Compare planned and observed events and return a dictionary with the differences."""
     return {

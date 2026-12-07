@@ -20,7 +20,11 @@ st.title("Results")
 if DEMO:
     st.info("Demo: a saved run on Google's public GA4 sample, Nov 1, 2020 to Jan 31, 2021.", icon=":material/info:")
 if st.button("Run audit", type="primary", icon=":material/play_arrow:"):
-    st.session_state["results"] = load_results()
+    try:
+        st.session_state["results"] = load_results()
+    except ValueError as error:
+        st.error(str(error), icon=":material/error:")
+        st.stop()
     st.session_state.pop("drafts", None)
 
 if "results" not in st.session_state:

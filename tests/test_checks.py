@@ -1,8 +1,10 @@
 import pandas as pd
+import pytest
 
 from ai_tickets import find_unsupported_numbers
 from checks import (
     audit_events,
+    check_has_data,
     compare_events,
     daily_field_coverage,
     find_coverage_drops,
@@ -31,6 +33,13 @@ from describe import (
     format_day_with_holiday,
     group_consecutive_dates,
 )
+
+
+def test_stops_with_a_clear_message_when_no_data_is_in_the_date_range():
+    daily = pd.DataFrame(columns=["event_date", "event_name", "event_count"])
+
+    with pytest.raises(ValueError, match="No records between"):
+        check_has_data(daily, "20201101", "20210131")
 
 
 def test_finds_missing_and_unplanned_events():

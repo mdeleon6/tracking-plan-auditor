@@ -8,6 +8,7 @@ import duck
 from bq import load_settings
 from checks import (
     audit_events,
+    check_has_data,
     find_coverage_drops,
     find_coverage_shifts,
     find_dependency_breaks,
@@ -45,6 +46,7 @@ def run_all_checks_duckdb() -> dict:
     pairs = list(zip(fields["event_name"], fields["field_name"], strict=True))
     purchase_fields = fields[fields["event_name"] == "purchase"]["field_name"].tolist()
     daily = duck.daily_event_counts(con, start, end)
+    check_has_data(daily, start, end)
     purchases = int(daily.loc[daily["event_name"] == "purchase", "event_count"].sum())
     purchase_daily = duck.daily_coverage(con, [("purchase", field) for field in purchase_fields], start, end)
     cart_daily = duck.daily_coverage(con, [("add_to_cart", "quantity")], start, end)

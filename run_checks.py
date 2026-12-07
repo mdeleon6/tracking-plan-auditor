@@ -16,6 +16,7 @@ from build_sql import (
 )
 from checks import (
     audit_events,
+    check_has_data,
     find_coverage_drops,
     find_coverage_shifts,
     find_dependency_breaks,
@@ -146,6 +147,7 @@ def run_all_checks() -> dict:
     if load_settings()["source"] == "duckdb":
         return run_all_checks_duckdb()
     daily = daily_event_counts()
+    check_has_data(daily, load_settings()["start_date"], load_settings()["end_date"])
     repeated, checked = run_item_count_check()
     purchases = int(daily.loc[daily["event_name"] == "purchase", "event_count"].sum())
     return {
