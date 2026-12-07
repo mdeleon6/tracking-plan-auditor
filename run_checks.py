@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from bq import fill_settings, load_settings, load_sql, run_query
+from bq import fill_settings, load_sql, run_query
 from build_sql import (
     co_missing_sql,
     daily_coverage_sql,
@@ -29,6 +29,7 @@ from checks import (
 )
 from plan import load_dependencies, load_events_plan, load_field_plan
 from run_duck import run_all_checks_duckdb
+from settings import load_settings
 
 QUERIES = Path(__file__).parent / "queries" / "checks"
 SNAPSHOT = Path(__file__).parent / "demo" / "results.pkl"
@@ -144,10 +145,11 @@ def run_item_count_check() -> tuple[pd.DataFrame, set[str]]:
 
 def run_all_checks() -> dict:
     """Run every check on the source set in settings.toml and return the results together."""
-    if load_settings()["source"] == "duckdb":
+    settings = load_settings()
+    if settings["source"] == "duckdb":
         return run_all_checks_duckdb()
     daily = daily_event_counts()
-    check_has_data(daily, load_settings()["start_date"], load_settings()["end_date"])
+    check_has_data(daily, settings["start_date"], settings["end_date"])
     repeated, checked = run_item_count_check()
     purchases = int(daily.loc[daily["event_name"] == "purchase", "event_count"].sum())
     return {
@@ -160,6 +162,7 @@ def run_all_checks() -> dict:
         "dependency_breaks": run_dependency_check(daily),
         "repeated_item_counts": repeated,
         "item_count_events_checked": checked,
+        "not_run": {},
         "daily_event_counts": daily,
         "missing_days": find_missing_days(daily),
         "low_days": find_low_days(daily),

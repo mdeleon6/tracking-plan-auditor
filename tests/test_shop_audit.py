@@ -67,6 +67,14 @@ def test_dependency_breaks(results):
     ]
 
 
+def test_no_type_mismatches(results):
+    assert results["type_mismatches"].empty
+
+
+def test_product_counts_marked_as_not_run(results):
+    assert "repeated_item_counts" in results["not_run"]
+
+
 def test_coverage_shifts(results):
     shifts = results["coverage_shifts"]
     assert set(shifts["field_name"]) == {"transaction_id"}

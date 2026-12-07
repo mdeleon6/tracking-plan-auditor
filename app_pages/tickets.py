@@ -38,7 +38,11 @@ if "results" not in st.session_state:
 
 problems = describe_all(st.session_state["results"])
 check = st.segmented_control("Check", list(LABELS), format_func=LABELS.get, default="events", required=True)
-st.caption(f"{len(problems[check])} problems found by this check.")
+not_run = st.session_state["results"].get("not_run", {})
+if check in not_run:
+    st.info(f"Not run on this data: {not_run[check]}", icon=":material/info:")
+else:
+    st.caption(f"{len(problems[check])} problems found by this check.")
 drafts = st.session_state.setdefault("drafts", {})
 for number, problem in enumerate(problems[check], start=1):
     key = f"{check}_{number}"

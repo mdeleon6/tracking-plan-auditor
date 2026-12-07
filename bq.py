@@ -1,25 +1,10 @@
 """Read the settings and run SQL in BigQuery."""
-import tomllib
 from pathlib import Path
 
 import pandas as pd
 from google.cloud import bigquery
 
-SETTINGS_PATH = Path(__file__).parent / "settings.toml"
-
-# Used when settings.toml predates a setting, so older settings files keep working.
-DEFAULTS = {
-    "min_records_per_day": 1,
-    "plan_dir": "tracking_plan",
-    "source": "bigquery",
-    "database": "samples/shop.duckdb",
-}
-
-
-def load_settings() -> dict[str, str]:
-    """Read where the auditor gets its data from, filling in defaults for any setting the file lacks."""
-    with open(SETTINGS_PATH, "rb") as f:
-        return DEFAULTS | tomllib.load(f)
+from settings import load_settings
 
 
 def fill_settings(sql: str) -> str:

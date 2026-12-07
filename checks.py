@@ -140,8 +140,9 @@ def find_repeated_item_counts(counts: pd.DataFrame, min_share: float = 0.5) -> p
 def find_dependency_breaks(daily: pd.DataFrame, dependencies: pd.DataFrame, alpha: float = 0.05) -> pd.DataFrame:
     """Return the days an event fired more often than the event it requires, by more than chance allows.
 
-    Each day is tested against the pair's usual split between the two events, capped at even, so a pair
-    that is broken every day is still flagged. The test is corrected for the number of days and pairs checked.
+    Each day is tested against the pair's split over the whole period, capped at even, so a pair that is
+    broken every day is still flagged, and an event that rarely fires is not flagged for one stray record.
+    The test is corrected for the number of days and pairs checked.
     """
     counts = daily[["event_date", "event_name", "event_count"]].astype({"event_count": int})
     rows = dependencies.merge(counts[["event_date"]].drop_duplicates(), how="cross")
@@ -154,10 +155,10 @@ def find_dependency_breaks(daily: pd.DataFrame, dependencies: pd.DataFrame, alph
     rows[["event_count", "required_count"]] = rows[["event_count", "required_count"]].fillna(0).astype(int)
     both = rows["event_count"] + rows["required_count"]
     pair = rows.groupby(["event_name", "requires"])
-    usual_share = (rows["event_count"] / both.where(both > 0)).groupby([rows["event_name"], rows["requires"]]).transform("median").clip(upper=0.5)
-    rows["chance"] = binom.sf(rows["event_count"] - 1, both, usual_share)
     rows["event_total"] = pair["event_count"].transform("sum")
     rows["required_total"] = pair["required_count"].transform("sum")
+    usual_share = (rows["event_total"] / (rows["event_total"] + rows["required_total"])).clip(upper=0.5)
+    rows["chance"] = binom.sf(rows["event_count"] - 1, both, usual_share)
     tests = max(int((both > 0).sum()), 1)
     breaks = rows[(rows["event_count"] > rows["required_count"]) & (rows["chance"] < alpha / tests)]
     return breaks.sort_values(["event_name", "event_date"]).reset_index(drop=True)

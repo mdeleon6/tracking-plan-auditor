@@ -215,8 +215,8 @@ def describe_dependency_breaks(breaks: pd.DataFrame, uses: dict[str, str], perio
         event_total, required_total = int(days["event_count"].sum()), int(days["required_count"].sum())
         lines = [
             "Check: event dependencies. A day is flagged when an event fires more often that day than the event it requires, "
-            "by more than chance allows given how the two events usually compare (binomial test, corrected for the number of days checked).",
-            f"Data period: {period}. Every day in the period was checked; days not listed had no break.",
+            "by more than chance allows given how the two events compare over the whole period (binomial test, corrected for the number of days checked).",
+            f"Data period: {period}. Every day with data in the period was checked; days not listed had no break.",
             f"Event: {event}",
             f"Requires: {required}, because {days['reason'].iloc[0]}.",
             f"Days flagged: {len(days)} ({'; '.join(stretches)}).",

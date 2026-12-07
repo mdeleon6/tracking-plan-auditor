@@ -6,7 +6,6 @@ from pathlib import Path
 import anthropic
 import pandas as pd
 
-from bq import load_settings
 from checks import split_low_days
 from describe import (
     describe_dependency_breaks,
@@ -21,6 +20,7 @@ from describe import (
 )
 from plan import load_event_severities, load_event_uses, load_field_uses, load_holidays
 from run_checks import run_all_checks
+from settings import load_settings
 
 SYSTEM_PROMPT = """
 You write data quality tickets from the results of automated tracking checks. The checks have already run and detected the problem. You do not run anything and you cannot see the underlying data, so you only know what is in the input.

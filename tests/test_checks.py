@@ -440,6 +440,18 @@ def test_dependency_check_ignores_small_overshoots_on_quiet_days():
     assert find_dependency_breaks(daily, dependencies).empty
 
 
+def test_dependency_check_ignores_one_stray_record_of_an_event_that_rarely_fires():
+    days = [f"202601{day:02d}" for day in range(1, 21)]
+    daily = pd.DataFrame({
+        "event_date": [day for day in days for _ in (0, 1)],
+        "event_name": ["purchase", "begin_checkout"] * 20,
+        "event_count": [0, 5] * 19 + [1, 0],
+    })
+    dependencies = pd.DataFrame({"event_name": ["purchase"], "requires": ["begin_checkout"], "reason": ["checkout comes first"]})
+
+    assert find_dependency_breaks(daily, dependencies).empty
+
+
 def test_describes_dependency_break_with_ratio():
     breaks = pd.DataFrame({
         "event_name": ["select_item"],

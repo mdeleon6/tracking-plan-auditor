@@ -18,6 +18,10 @@ def text(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+# Column types whose values are numbers.
+NUMBER_TYPES = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT", "FLOAT", "REAL", "DOUBLE", "DECIMAL")
+
+
 def in_range(start_date: str, end_date: str) -> str:
     """Write the SQL filter keeping rows between two dates in YYYYMMDD format."""
     return f"{DAY} BETWEEN {text(start_date)} AND {text(end_date)}"
@@ -37,6 +41,12 @@ def table_columns(con: duckdb.DuckDBPyConnection) -> set[tuple[str, str]]:
     """Return every (table, column) pair in the default schema."""
     columns = con.sql("SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = current_schema()").df()
     return set(zip(columns["table_name"], columns["column_name"], strict=True))
+
+
+def column_types(con: duckdb.DuckDBPyConnection) -> dict[tuple[str, str], str]:
+    """Return the data type of every (table, column) pair in the default schema."""
+    columns = con.sql("SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema()").df()
+    return dict(zip(zip(columns["table_name"], columns["column_name"], strict=True), columns["data_type"], strict=True))
 
 
 def filled(field: str) -> str:
@@ -89,6 +99,38 @@ def daily_coverage(con: duckdb.DuckDBPyConnection, fields: list[tuple[str, str]]
     ]
     if not parts:
         return pd.DataFrame(columns=["event_date", "event_name", "field_name", "present", "total"])
+    return con.sql(" UNION ALL ".join(parts) + " ORDER BY event_date, event_name, field_name").df()
+
+
+def value_types(con: duckdb.DuckDBPyConnection, fields: list[tuple[str, str, str]], start_date: str, end_date: str) -> pd.DataFrame:
+    """Count, per day, each field's values that arrived as text and as numbers, for (event, field, planned type).
+
+    A number column holds only numbers. In a text column, values count as numbers only when the plan
+    expects a number and the text reads as one, so text like "N/A" in a price column is caught, while
+    digits in a text column planned as text, like an order id, stay text.
+    """
+    types = column_types(con)
+    parts = []
+    for event, field, planned in fields:
+        column_type = types.get((event, field))
+        if column_type is None:
+            continue
+        if column_type.startswith(NUMBER_TYPES):
+            number_values, text_values = f"COUNT({name(field)})", "0"
+        elif planned == "number":
+            number_values = f"COUNT_IF({filled(field)} AND TRY_CAST(TRIM(CAST({name(field)} AS VARCHAR)) AS DOUBLE) IS NOT NULL)"
+            text_values = f"COUNT_IF({filled(field)}) - {number_values}"
+        else:
+            number_values, text_values = "0", f"COUNT_IF({filled(field)})"
+        parts.append(
+            f"""SELECT {DAY} AS event_date, {text(event)} AS event_name, {text(field)} AS field_name,
+            CAST({text_values} AS BIGINT) AS text_values, CAST({number_values} AS BIGINT) AS number_values, COUNT(*) AS total
+            FROM {name(event)}
+            WHERE {in_range(start_date, end_date)}
+            GROUP BY 1"""
+        )
+    if not parts:
+        return pd.DataFrame(columns=["event_date", "event_name", "field_name", "text_values", "number_values", "total"])
     return con.sql(" UNION ALL ".join(parts) + " ORDER BY event_date, event_name, field_name").df()
 
 

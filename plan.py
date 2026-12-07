@@ -1,8 +1,9 @@
 """Read the tracking plan files from the folder set in settings.toml."""
-import tomllib
 from pathlib import Path
 
 import pandas as pd
+
+from settings import load_settings
 
 # Set to use another plan folder than settings.toml names, e.g. in tests.
 PLAN_DIR: Path | None = None
@@ -12,9 +13,7 @@ def plan_dir() -> Path:
     """Return the tracking plan folder: PLAN_DIR if set, else settings.toml's plan_dir, read each time so edits apply without a restart."""
     if PLAN_DIR is not None:
         return PLAN_DIR
-    with open(Path(__file__).parent / "settings.toml", "rb") as f:
-        settings = tomllib.load(f)
-    return Path(__file__).parent / settings.get("plan_dir", "tracking_plan")
+    return Path(__file__).parent / load_settings()["plan_dir"]
 
 
 def load_events_plan() -> pd.DataFrame:

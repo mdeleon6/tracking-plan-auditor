@@ -23,6 +23,8 @@ if st.button("Run audit", type="primary", icon=":material/play_arrow:"):
     try:
         st.session_state["results"] = load_results()
     except ValueError as error:
+        for key in ("results", "drafts"):
+            st.session_state.pop(key, None)
         st.error(str(error), icon=":material/error:")
         st.stop()
     st.session_state.pop("drafts", None)
@@ -79,6 +81,8 @@ with fields:
             "missing_a": st.column_config.NumberColumn("Missing A"),
             "missing_b": st.column_config.NumberColumn("Missing B"),
             "missing_both": st.column_config.NumberColumn("Missing both"),
+            "expected": st.column_config.NumberColumn("Expected by chance", format="%.1f"),
+            "chance": st.column_config.NumberColumn("Chance", format="%.1e", help="How likely this many shared gaps are if the two fields went missing independently."),
         },
     )
 with coverage:
@@ -174,17 +178,21 @@ with rules:
         },
     )
     st.subheader("Events where most records carry the same product count")
-    st.dataframe(
-        results["repeated_item_counts"],
-        hide_index=True,
-        alt="Events where most records carry the same product count",
-        column_order=["event_name", "items_in_event", "events", "total", "share", "max_items"],
-        column_config={
-            "event_name": "Event",
-            "items_in_event": st.column_config.NumberColumn("Products per record"),
-            "events": st.column_config.NumberColumn("Records"),
-            "total": st.column_config.NumberColumn("All records"),
-            "share": st.column_config.NumberColumn("Share", format="percent"),
-            "max_items": st.column_config.NumberColumn("Most products seen"),
-        },
-    )
+    not_run = results.get("not_run", {})
+    if "repeated_item_counts" in not_run:
+        st.info(f"Not run on this data: {not_run['repeated_item_counts']}", icon=":material/info:")
+    else:
+        st.dataframe(
+            results["repeated_item_counts"],
+            hide_index=True,
+            alt="Events where most records carry the same product count",
+            column_order=["event_name", "items_in_event", "events", "total", "share", "max_items"],
+            column_config={
+                "event_name": "Event",
+                "items_in_event": st.column_config.NumberColumn("Products per record"),
+                "events": st.column_config.NumberColumn("Records"),
+                "total": st.column_config.NumberColumn("All records"),
+                "share": st.column_config.NumberColumn("Share", format="percent"),
+                "max_items": st.column_config.NumberColumn("Most products seen"),
+            },
+        )
