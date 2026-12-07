@@ -1,6 +1,6 @@
 """The checks themselves: pure functions on data that is already loaded. No BigQuery here."""
 import pandas as pd
-from scipy.stats import binom
+from scipy.stats import binom, hypergeom
 
 
 def compare_events(planned: set[str], observed: set[str]) -> dict[str, set[str]]:
@@ -80,6 +80,15 @@ def find_coverage_shifts(counts: pd.DataFrame, fields: list[str], window: int = 
         low = daily[(daily["total"] >= min_records) & (daily["coverage"] < daily["before"] - max_drop)]
         shifts.append(low.assign(field_name=field))
     return pd.concat(shifts, ignore_index=True)
+
+
+def find_linked_gaps(co_missing: pd.DataFrame, total: int, alpha: float = 0.05) -> pd.DataFrame:
+    """Return field pairs missing together far more often than chance, after a Bonferroni correction."""
+    pairs = co_missing.astype({"missing_a": int, "missing_b": int, "missing_both": int})
+    expected = pairs["missing_a"] * pairs["missing_b"] / total
+    chance = hypergeom.sf(pairs["missing_both"] - 1, total, pairs["missing_a"], pairs["missing_b"])
+    pairs = pairs.assign(expected=expected, chance=chance)
+    return pairs[pairs["chance"] < alpha / max(len(pairs), 1)].reset_index(drop=True)
 
 
 def find_type_mismatches(counts: pd.DataFrame, plan: pd.DataFrame) -> pd.DataFrame:

@@ -117,7 +117,8 @@ def describe_field_gaps(gaps: pd.DataFrame, uses: dict[tuple[str, str], str], co
         for _, pair in linked.iterrows():
             lines.append(
                 f"Records missing both {pair['field_a']} and {pair['field_b']}: {pair['missing_both']} "
-                f"({pair['field_a']} missing on {pair['missing_a']}, {pair['field_b']} missing on {pair['missing_b']})."
+                f"({pair['field_a']} missing on {pair['missing_a']}, {pair['field_b']} missing on {pair['missing_b']}; "
+                f"about {round(pair['expected'])} expected if they went missing independently)."
             )
         lines.extend(describe_coverage_drops(drops, event_name, fields))
         if shifts is not None:

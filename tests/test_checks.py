@@ -10,6 +10,7 @@ from checks import (
     find_dependency_breaks,
     find_deprecated_events,
     find_field_gaps,
+    find_linked_gaps,
     find_low_days,
     find_missing_days,
     find_repeated_item_counts,
@@ -139,6 +140,7 @@ def test_groups_fields_with_same_event_and_rate():
         "missing_a": [8, 3],
         "missing_b": [27, 3],
         "missing_both": [8, 3],
+        "expected": [0.5, 0.2],
     })
     drops = pd.DataFrame(
         columns=["event_name", "field_name", "event_date", "present", "total", "typical"])
@@ -552,3 +554,18 @@ def test_field_gaps_mark_fields_that_never_appear():
 
     assert list(gaps["never_seen"]) == [False, True]
     assert list(gaps["coverage_rate"]) == [0.5, 0.0]
+
+
+def test_linked_gaps_keep_only_pairs_missing_together_more_than_chance():
+    co_missing = pd.DataFrame({
+        "event_name": ["purchase"] * 2,
+        "field_a": ["value", "value"],
+        "field_b": ["currency", "shipping_tier"],
+        "missing_a": [179, 179],
+        "missing_b": [179, 364],
+        "missing_both": [179, 21],
+    })
+
+    linked = find_linked_gaps(co_missing, total=3756)
+
+    assert list(linked["field_b"]) == ["currency"]

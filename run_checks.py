@@ -20,6 +20,7 @@ from checks import (
     find_coverage_shifts,
     find_dependency_breaks,
     find_field_gaps,
+    find_linked_gaps,
     find_low_days,
     find_missing_days,
     find_repeated_item_counts,
@@ -146,10 +147,11 @@ def run_all_checks() -> dict:
         return run_all_checks_duckdb()
     daily = daily_event_counts()
     repeated, checked = run_item_count_check()
+    purchases = int(daily.loc[daily["event_name"] == "purchase", "event_count"].sum())
     return {
         "events": run_event_check(),
         "field_gaps": run_field_check(),
-        "co_missing": run_co_missing_check(),
+        "co_missing": find_linked_gaps(run_co_missing_check(), purchases),
         "coverage_drops": run_coverage_drop_check(),
         "coverage_shifts": run_coverage_shift_check(),
         "type_mismatches": run_type_check(),

@@ -12,6 +12,7 @@ from checks import (
     find_coverage_shifts,
     find_dependency_breaks,
     find_field_gaps,
+    find_linked_gaps,
     find_low_days,
     find_missing_days,
 )
@@ -43,15 +44,15 @@ def run_all_checks_duckdb() -> dict:
     fields = required_columns()
     pairs = list(zip(fields["event_name"], fields["field_name"], strict=True))
     purchase_fields = fields[fields["event_name"] == "purchase"]["field_name"].tolist()
-
     daily = duck.daily_event_counts(con, start, end)
+    purchases = int(daily.loc[daily["event_name"] == "purchase", "event_count"].sum())
     purchase_daily = duck.daily_coverage(con, [("purchase", field) for field in purchase_fields], start, end)
     cart_daily = duck.daily_coverage(con, [("add_to_cart", "quantity")], start, end)
     dependencies = load_dependencies()
     return {
         "events": audit_events(load_events_plan(), set(daily["event_name"])),
         "field_gaps": find_field_gaps(fields[["event_name", "field_name", "location", "measured_per"]], duck.field_coverage(con, pairs, start, end)),
-        "co_missing": duck.co_missing(con, "purchase", purchase_fields, start, end),
+        "co_missing": find_linked_gaps(duck.co_missing(con, "purchase", purchase_fields, start, end), purchases),
         "coverage_drops": find_coverage_drops(purchase_daily, purchase_fields, min_records=min_records).assign(event_name="purchase"),
         "coverage_shifts": find_coverage_shifts(cart_daily, ["quantity"], min_records=min_records).assign(event_name="add_to_cart"),
         "type_mismatches": NO_TYPE_CHECK,
