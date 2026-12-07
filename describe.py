@@ -143,7 +143,10 @@ def describe_coverage_drops(drops: pd.DataFrame, event_name: str, fields: set[st
         missing_on_days = int((days["total"] - days["present"]).sum())
         text = f"(typical daily coverage {typical}%, {missing_on_days} missing records on these days): " + "; ".join(parts)
         by_text.setdefault(text, []).append(field)
-    lines = [f"Days when coverage was more than {round(max_drop * 100)} percentage points below the field's typical daily coverage:"]
+    lines = [
+        f"Days when coverage was more than {round(max_drop * 100)} percentage points below the field's typical daily coverage, "
+        "and the drop was too large to be chance at that day's volume (checked with a binomial test, corrected for the number of days and fields checked):",
+    ]
     for text, names in by_text.items():
         lines.append(f"- {', '.join(names)} {text}")
     return lines

@@ -355,6 +355,20 @@ def test_describes_coverage_drops_as_stretches():
     assert "- value (typical daily coverage 95.0%, 22 missing records on these days): Jan 26, 2021 to Jan 27, 2021: 3 of 20 (15.0%); Jan 30, 2021: 0 of 5 (0.0%)" in lines
 
 
+def test_coverage_drops_ignore_dips_likely_by_chance_on_small_days():
+    normal_days = [f"202101{day:02d}" for day in range(1, 21)]
+    counts = pd.DataFrame({
+        "event_date": normal_days + ["20210121", "20210122"],
+        "field_name": ["x"] * 22,
+        "present": [90] * 20 + [7, 700],
+        "total": [100] * 20 + [10, 1000],
+    })
+
+    drops = find_coverage_drops(counts, ["x"])
+
+    assert list(drops["event_date"]) == ["20210122"]
+
+
 def test_flags_event_firing_more_than_the_event_it_requires():
     daily = pd.DataFrame({
         "event_name": ["view_item_list", "select_item", "begin_checkout", "purchase"],

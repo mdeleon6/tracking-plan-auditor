@@ -1,5 +1,6 @@
 """The checks themselves: pure functions on data that is already loaded. No BigQuery here."""
 import pandas as pd
+from scipy.stats import binom
 
 
 def compare_events(planned: set[str], observed: set[str]) -> dict[str, set[str]]:
@@ -46,15 +47,27 @@ def daily_field_coverage(counts: pd.DataFrame, field: str) -> pd.DataFrame:
     return daily.reset_index(drop=True)
 
 
-def find_coverage_drops(counts: pd.DataFrame, fields: list[str], max_drop: float = 0.10, min_records: int = 1) -> pd.DataFrame:
-    """Return days when a field's coverage is more than max_drop below its typical daily coverage."""
+def find_coverage_drops(
+    counts: pd.DataFrame,
+    fields: list[str],
+    max_drop: float = 0.10,
+    min_records: int = 1,
+    alpha: float = 0.05,
+) -> pd.DataFrame:
+    """Return days when a field's coverage is more than max_drop below typical and too low to be chance, after a Bonferroni correction."""
     drops = []
+    tests = 0
     for field in fields:
         daily = daily_field_coverage(counts, field)
         typical = daily["coverage"].median()
-        low = daily[(daily["total"] >= min_records) & (daily["coverage"] < typical - max_drop)]
+        checked = daily[daily["total"] >= min_records]
+        tests += len(checked)
+        chance = binom.cdf(checked["present"], checked["total"], typical)
+        low = checked.assign(chance=chance)
+        low = low[low["coverage"] < typical - max_drop]
         drops.append(low.assign(field_name=field, typical=typical))
-    return pd.concat(drops, ignore_index=True)
+    drops = pd.concat(drops, ignore_index=True)
+    return drops[drops["chance"] < alpha / max(tests, 1)]
 
 
 def find_coverage_shifts(counts: pd.DataFrame, fields: list[str], window: int = 7, max_drop: float = 0.10, min_records: int = 1) -> pd.DataFrame:
