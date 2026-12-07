@@ -41,8 +41,11 @@ def find_field_gaps(
     required: pd.DataFrame,
     coverage: pd.DataFrame,
     min_coverage: float = 0.99,
+    observed: set[str] | None = None,
 ) -> pd.DataFrame:
-    """Return required fields whose coverage is below min_coverage."""
+    """Return required fields whose coverage is below min_coverage, skipping events not in observed, which the event check already reports."""
+    if observed is not None:
+        required = required[required["event_name"].isin(observed)]
     merged = required.merge(coverage, on=["event_name", "field_name", "measured_per"], how="left")
     merged["never_seen"] = merged["coverage_rate"].isna()
     merged["coverage_rate"] = merged["coverage_rate"].fillna(0)
@@ -134,8 +137,12 @@ def find_repeated_item_counts(counts: pd.DataFrame, min_share: float = 0.5) -> p
     return counts[(counts["items_in_event"] > 1) & (counts["share"] >= min_share)]
 
 
-def find_dependency_breaks(daily: pd.DataFrame, dependencies: pd.DataFrame) -> pd.DataFrame:
-    """Return the days an event fired more often than the event it requires."""
+def find_dependency_breaks(daily: pd.DataFrame, dependencies: pd.DataFrame, alpha: float = 0.05) -> pd.DataFrame:
+    """Return the days an event fired more often than the event it requires, by more than chance allows.
+
+    Each day is tested against the pair's usual split between the two events, capped at even, so a pair
+    that is broken every day is still flagged. The test is corrected for the number of days and pairs checked.
+    """
     counts = daily[["event_date", "event_name", "event_count"]].astype({"event_count": int})
     rows = dependencies.merge(counts[["event_date"]].drop_duplicates(), how="cross")
     rows = rows.merge(counts, on=["event_date", "event_name"], how="left")
@@ -145,7 +152,14 @@ def find_dependency_breaks(daily: pd.DataFrame, dependencies: pd.DataFrame) -> p
         how="left",
     )
     rows[["event_count", "required_count"]] = rows[["event_count", "required_count"]].fillna(0).astype(int)
-    breaks = rows[rows["event_count"] > rows["required_count"]]
+    both = rows["event_count"] + rows["required_count"]
+    pair = rows.groupby(["event_name", "requires"])
+    usual_share = (rows["event_count"] / both.where(both > 0)).groupby([rows["event_name"], rows["requires"]]).transform("median").clip(upper=0.5)
+    rows["chance"] = binom.sf(rows["event_count"] - 1, both, usual_share)
+    rows["event_total"] = pair["event_count"].transform("sum")
+    rows["required_total"] = pair["required_count"].transform("sum")
+    tests = max(int((both > 0).sum()), 1)
+    breaks = rows[(rows["event_count"] > rows["required_count"]) & (rows["chance"] < alpha / tests)]
     return breaks.sort_values(["event_name", "event_date"]).reset_index(drop=True)
 
 

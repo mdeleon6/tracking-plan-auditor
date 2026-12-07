@@ -5,7 +5,7 @@ import pandas as pd
 import streamlit as st
 
 from bq import SETTINGS_PATH, load_settings
-from plan import PLAN_DIR
+from plan import plan_dir
 from run_checks import DEMO
 
 SETTINGS_TEMPLATE = """# Where the auditor reads data from. Change these to point at another GA4 export.
@@ -93,7 +93,7 @@ plan_files = {
 }
 for tab, file_name in zip(st.tabs(list(plan_files)), plan_files.values(), strict=True):
     with tab:
-        path = PLAN_DIR / file_name
+        path = plan_dir() / file_name
         upload = None if DEMO else st.file_uploader(f"Replace {file_name}", type="csv", key=f"upload_{file_name}")
         if upload is not None:
             missing = REQUIRED_COLUMNS[file_name] - set(pd.read_csv(upload).columns)

@@ -4,30 +4,32 @@ from pathlib import Path
 
 import pandas as pd
 
+# Set to use another plan folder than settings.toml names, e.g. in tests.
+PLAN_DIR: Path | None = None
 
-def read_plan_dir() -> Path:
-    """Read the tracking plan folder from settings.toml."""
+
+def plan_dir() -> Path:
+    """Return the tracking plan folder: PLAN_DIR if set, else settings.toml's plan_dir, read each time so edits apply without a restart."""
+    if PLAN_DIR is not None:
+        return PLAN_DIR
     with open(Path(__file__).parent / "settings.toml", "rb") as f:
         settings = tomllib.load(f)
-    return Path(__file__).parent / settings["plan_dir"]
-
-
-PLAN_DIR = read_plan_dir()
+    return Path(__file__).parent / settings.get("plan_dir", "tracking_plan")
 
 
 def load_events_plan() -> pd.DataFrame:
     """Read the event plan."""
-    return pd.read_csv(PLAN_DIR / "events.csv")
+    return pd.read_csv(plan_dir() / "events.csv")
 
 
 def load_field_plan() -> pd.DataFrame:
     """Read the field plan."""
-    return pd.read_csv(PLAN_DIR / "event_fields.csv")
+    return pd.read_csv(plan_dir() / "event_fields.csv")
 
 
 def load_dependencies() -> pd.DataFrame | None:
     """Read the event dependencies, or return None if the plan has none."""
-    path = PLAN_DIR / "event_dependencies.csv"
+    path = plan_dir() / "event_dependencies.csv"
     if not path.exists():
         return None
     return pd.read_csv(path)
@@ -55,5 +57,5 @@ def load_field_uses() -> dict[tuple[str, str], str]:
 
 def load_holidays() -> dict[str, str]:
     """Read the holiday calendar, keyed by date in YYYYMMDD format."""
-    calendar = pd.read_csv(PLAN_DIR / "calendar.csv", dtype={"date": str})
+    calendar = pd.read_csv(plan_dir() / "calendar.csv", dtype={"date": str})
     return dict(zip(calendar["date"], calendar["name"] + ": " + calendar["observed"], strict=True))

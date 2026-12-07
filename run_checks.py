@@ -64,8 +64,8 @@ def items_coverage(plan: pd.DataFrame, measured_per: str) -> pd.DataFrame:
     return run_query(fill_settings(build(fields))).assign(measured_per=measured_per)
 
 
-def run_field_check() -> pd.DataFrame:
-    """Compare the field plan with field coverage in BigQuery."""
+def run_field_check(observed: set[str]) -> pd.DataFrame:
+    """Compare the field plan with field coverage in BigQuery, for the events that arrived."""
     plan = load_field_plan()
     coverage = pd.concat([
         query("event_params_coverage.sql").assign(measured_per="event"),
@@ -79,7 +79,7 @@ def run_field_check() -> pd.DataFrame:
         & (plan["location"].isin(["event_params", "items", "ecommerce", "geo", "device", "top_level"]))
         & (plan["status"] == "active")
     ][["event_name", "field_name", "location", "measured_per"]]
-    return find_field_gaps(required, coverage)
+    return find_field_gaps(required, coverage, observed=observed)
 
 
 def per_event_fields(event: str) -> pd.DataFrame:
@@ -152,7 +152,7 @@ def run_all_checks() -> dict:
     purchases = int(daily.loc[daily["event_name"] == "purchase", "event_count"].sum())
     return {
         "events": run_event_check(),
-        "field_gaps": run_field_check(),
+        "field_gaps": run_field_check(set(daily["event_name"])),
         "co_missing": find_linked_gaps(run_co_missing_check(), purchases),
         "coverage_drops": run_coverage_drop_check(),
         "coverage_shifts": run_coverage_shift_check(),

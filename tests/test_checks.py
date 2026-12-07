@@ -42,6 +42,20 @@ def test_stops_with_a_clear_message_when_no_data_is_in_the_date_range():
         check_has_data(daily, "20201101", "20210131")
 
 
+def test_field_gaps_skip_events_that_never_arrived():
+    required = pd.DataFrame({
+        "event_name": ["purchase", "refund"],
+        "field_name": ["value", "transaction_id"],
+        "location": ["column", "column"],
+        "measured_per": ["event", "event"],
+    })
+    coverage = pd.DataFrame({"event_name": ["purchase"], "field_name": ["value"], "coverage_rate": [0.5], "measured_per": ["event"]})
+
+    gaps = find_field_gaps(required, coverage, observed={"purchase"})
+
+    assert list(gaps["event_name"]) == ["purchase"]
+
+
 def test_finds_missing_and_unplanned_events():
     planned = {"event1", "event2", "event3"}
     observed = {"event2", "event4"}
@@ -415,6 +429,17 @@ def test_flags_dependency_break_on_one_day_even_when_totals_are_fine():
     assert list(breaks["required_count"]) == [80]
 
 
+def test_dependency_check_ignores_small_overshoots_on_quiet_days():
+    daily = pd.DataFrame({
+        "event_date": ["20260101", "20260101", "20260102", "20260102"],
+        "event_name": ["purchase", "begin_checkout", "purchase", "begin_checkout"],
+        "event_count": [3, 2, 10, 30],
+    })
+    dependencies = pd.DataFrame({"event_name": ["purchase"], "requires": ["begin_checkout"], "reason": ["checkout comes first"]})
+
+    assert find_dependency_breaks(daily, dependencies).empty
+
+
 def test_describes_dependency_break_with_ratio():
     breaks = pd.DataFrame({
         "event_name": ["select_item"],
@@ -423,9 +448,13 @@ def test_describes_dependency_break_with_ratio():
         "reason": ["an item can only be selected from a list that was shown"],
         "event_count": [400],
         "required_count": [10],
+        "event_total": [900],
+        "required_total": [500],
     })
 
     problem = describe_dependency_breaks(breaks, {}, "Dec 1, 2020")[0]
+
+    assert "Over the whole data period select_item fired 900 times and view_item_list fired 500 times." in problem
 
     assert "select_item fired 40.0 times as often as view_item_list on those days." in problem
     assert "Used in, according to the tracking plan: select_item: not listed" in problem

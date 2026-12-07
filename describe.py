@@ -214,7 +214,8 @@ def describe_dependency_breaks(breaks: pd.DataFrame, uses: dict[str, str], perio
         stretches = [format_stretch(start, end) for start, end in group_consecutive_dates(set(days["event_date"]))]
         event_total, required_total = int(days["event_count"].sum()), int(days["required_count"].sum())
         lines = [
-            "Check: event dependencies. A day is flagged when an event fires more often that day than the event it requires.",
+            "Check: event dependencies. A day is flagged when an event fires more often that day than the event it requires, "
+            "by more than chance allows given how the two events usually compare (binomial test, corrected for the number of days checked).",
             f"Data period: {period}. Every day in the period was checked; days not listed had no break.",
             f"Event: {event}",
             f"Requires: {required}, because {days['reason'].iloc[0]}.",
@@ -225,6 +226,7 @@ def describe_dependency_breaks(breaks: pd.DataFrame, uses: dict[str, str], perio
             lines.append(f"{event} fired {round(event_total / required_total, 1)} times as often as {required} on those days.")
         else:
             lines.append(f"{required} never fired on those days.")
+        lines.append(f"Over the whole data period {event} fired {days['event_total'].iloc[0]} times and {required} fired {days['required_total'].iloc[0]} times.")
         if len(days) <= 10:
             for row in days.itertuples():
                 day = format_day(pd.to_datetime(row.event_date, format="%Y%m%d"))

@@ -58,7 +58,7 @@ def run_all_checks_duckdb() -> dict:
     dependencies = load_dependencies()
     return {
         "events": audit_events(load_events_plan(), set(daily["event_name"])),
-        "field_gaps": find_field_gaps(fields[["event_name", "field_name", "location", "measured_per"]], duck.field_coverage(con, pairs, start, end)),
+        "field_gaps": find_field_gaps(fields[["event_name", "field_name", "location", "measured_per"]], duck.field_coverage(con, pairs, start, end), observed=set(daily["event_name"])),
         "co_missing": find_linked_gaps(duck.co_missing(con, "purchase", purchase_fields, start, end), purchases),
         "coverage_drops": find_coverage_drops(purchase_daily, purchase_fields, min_records=min_records).assign(event_name="purchase"),
         "coverage_shifts": find_coverage_shifts(purchase_daily, purchase_fields, min_records=min_records).assign(event_name="purchase"),
