@@ -9,6 +9,16 @@ from settings import load_settings
 # Set to use another plan folder than settings.toml names, e.g. in tests.
 PLAN_DIR: Path | None = None
 
+# The values the audit understands in each plan column. Anything else would be checked wrongly, so it stops the run.
+EVENT_VALUES = {"status": {"active", "deprecated", "planned"}}
+FIELD_VALUES = {
+    "location": {"event_params", "items", "ecommerce", "geo", "device", "top_level", "column"},
+    "type": {"string", "number"},
+    "required": {"yes", "no"},
+    "status": {"active", "deprecated", "planned"},
+    "measured_per": {"event", "product"},
+}
+
 
 def plan_dir() -> Path:
     """Return the tracking plan folder: PLAN_DIR if set, else settings.toml's plan_dir, read each time so edits apply without a restart."""
@@ -17,14 +27,56 @@ def plan_dir() -> Path:
     return Path(__file__).parent / load_settings()["plan_dir"]
 
 
+def check_values(plan: pd.DataFrame, allowed: dict[str, set[str]], file_name: str) -> None:
+    """Stop with a clear message when a plan column holds a blank or a value the audit does not understand."""
+    for column, values in allowed.items():
+        if column not in plan.columns:
+            continue
+        found = set(plan[column].dropna().astype(str))
+        unknown = sorted(found - values)
+        if unknown or plan[column].isna().any():
+            shown = ", ".join(unknown) if unknown else "a blank cell"
+            raise ValueError(f"{file_name}: the {column} column has {shown}. Use one of: {', '.join(sorted(values))}.")
+
+
+def check_events_plan(plan: pd.DataFrame) -> None:
+    """Check the event plan's values, and that each event is listed once."""
+    check_values(plan, EVENT_VALUES, "events.csv")
+    repeated = sorted(set(plan.loc[plan["event_name"].duplicated(), "event_name"]))
+    if repeated:
+        raise ValueError(f"events.csv lists these events more than once: {', '.join(repeated)}.")
+
+
+def check_field_plan(plan: pd.DataFrame) -> None:
+    """Check the field plan's values, and that each field is listed once per event.
+
+    The checks name a field by event and field name, so the same name planned in two locations
+    (e.g. transaction_id in event_params and in ecommerce) would be mixed together.
+    """
+    check_values(plan, FIELD_VALUES, "event_fields.csv")
+    repeated = plan[plan.duplicated(["event_name", "field_name"], keep=False)]
+    if not repeated.empty:
+        pairs = sorted(
+            {f"{event}.{field}" for event, field in zip(repeated["event_name"], repeated["field_name"], strict=True)}
+        )
+        raise ValueError(
+            f"event_fields.csv lists these fields more than once for the same event: {', '.join(pairs)}. "
+            "Keep one row per event and field."
+        )
+
+
 def load_events_plan() -> pd.DataFrame:
-    """Read the event plan."""
-    return pd.read_csv(plan_dir() / "events.csv")
+    """Read the event plan and check its values."""
+    plan = pd.read_csv(plan_dir() / "events.csv")
+    check_events_plan(plan)
+    return plan
 
 
 def load_field_plan() -> pd.DataFrame:
-    """Read the field plan."""
-    return pd.read_csv(plan_dir() / "event_fields.csv")
+    """Read the field plan and check its values."""
+    plan = pd.read_csv(plan_dir() / "event_fields.csv")
+    check_field_plan(plan)
+    return plan
 
 
 def load_dependencies() -> pd.DataFrame | None:
@@ -50,12 +102,14 @@ def load_event_uses() -> dict[str, str]:
 
 
 def load_field_uses() -> dict[tuple[str, str], str]:
-    """Read what each field is used in, keyed by (event, field)."""
-    plan = load_field_plan()
+    """Read what each field is used in, keyed by (event, field), leaving out fields with a blank used_in."""
+    plan = load_field_plan().dropna(subset=["used_in"])
     return dict(zip(zip(plan["event_name"], plan["field_name"], strict=True), plan["used_in"], strict=True))
 
 
 def load_holidays() -> dict[str, str]:
     """Read the holiday calendar, keyed by date in YYYYMMDD format."""
-    calendar = pd.read_csv(plan_dir() / "calendar.csv", dtype={"date": str})
-    return dict(zip(calendar["date"], calendar["name"] + ": " + calendar["observed"], strict=True))
+    calendar = pd.read_csv(plan_dir() / "calendar.csv", dtype={"date": str}).dropna(subset=["date", "name"])
+    observed = calendar["observed"].fillna("")
+    labels = calendar["name"].where(observed == "", calendar["name"] + ": " + observed)
+    return dict(zip(calendar["date"], labels, strict=True))

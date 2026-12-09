@@ -11,13 +11,45 @@ def item_present(field: str, field_type: str) -> str:
     return condition
 
 
+def ga4_column(location: str, field: str) -> str:
+    """Return the GA4 export column for a plan field outside event_params and items.
+
+    geo and device fields may be named with their location in front, as in the GA4 interface:
+    device_category is the column device.category. top_level fields are columns of the event row itself.
+    """
+    if location == "top_level":
+        return field
+    if location in ("geo", "device"):
+        return f"{location}.{field.removeprefix(location + '_')}"
+    return f"{location}.{field}"
+
+
 def field_present(location: str, field: str, field_type: str = "") -> str:
-    """Write the SQL condition for an event_params, ecommerce or items field being sent."""
+    """Write the SQL condition for a field being sent: event_params, items, ecommerce, geo, device or top_level.
+
+    Text columns holding GA4's '(not set)' placeholder count as missing, like items fields.
+    """
     if location == "event_params":
         return f"EXISTS(SELECT 1 FROM UNNEST(event_params) WHERE key = '{field}')"
     if location == "items":
         return f"EXISTS(SELECT 1 FROM UNNEST(items) AS item WHERE {item_present(field, field_type)})"
-    return f"{location}.{field} IS NOT NULL"
+    column = ga4_column(location, field)
+    condition = f"{column} IS NOT NULL"
+    if field_type == "string":
+        condition += f" AND {column} != '(not set)'"
+    return condition
+
+
+def field_coverage_sql(fields: list[tuple[str, str, str, str]]) -> str:
+    """Write SQL for the share of each event's records that sent each field. Fields are (event_name, location, field_name, type)."""
+    blocks = [
+        f"SELECT event_name, '{field}' AS field_name, "
+        f"SAFE_DIVIDE(COUNTIF({field_present(location, field, field_type)}), COUNT(*)) AS coverage_rate "
+        "FROM `{table}` WHERE _TABLE_SUFFIX BETWEEN '{start_date}' AND '{end_date}' "
+        f"AND event_name = '{event}' GROUP BY event_name"
+        for event, location, field, field_type in fields
+    ]
+    return "\nUNION ALL\n".join(blocks)
 
 
 def daily_coverage_sql(fields: list[tuple[str, str, str, str]]) -> str:
@@ -35,17 +67,25 @@ def daily_coverage_sql(fields: list[tuple[str, str, str, str]]) -> str:
 
 
 def co_missing_sql(event: str, fields: list[tuple[str, str, str]]) -> str:
-    """Write SQL counting events missing each pair of fields, alone and together. Fields are (location, field_name, type)."""
+    """Write SQL counting events missing each pair of fields, alone and together, with the records each pair was counted on.
+
+    Fields are (location, field_name, type). A pair with an items field is counted only on records with products,
+    matching the coverage checks, which measure items fields on those records.
+    """
     flags = ", ".join(
         f"NOT {field_present(location, field, field_type)} AS {field}" for location, field, field_type in fields
     )
-    blocks = [
-        f"SELECT '{event}' AS event_name, '{a}' AS field_a, '{b}' AS field_b, "
-        f"COUNTIF({a}) AS missing_a, COUNTIF({b}) AS missing_b, COUNTIF({a} AND {b}) AS missing_both FROM flags"
-        for a, b in combinations([field for _, field, _ in fields], 2)
-    ]
+    on_items = {field for location, field, _ in fields if location == "items"}
+    blocks = []
+    for a, b in combinations([field for _, field, _ in fields], 2):
+        rows = "has_products" if {a, b} & on_items else "TRUE"
+        blocks.append(
+            f"SELECT '{event}' AS event_name, '{a}' AS field_a, '{b}' AS field_b, "
+            f"COUNTIF({rows} AND {a}) AS missing_a, COUNTIF({rows} AND {b}) AS missing_b, "
+            f"COUNTIF({rows} AND {a} AND {b}) AS missing_both, COUNTIF({rows}) AS total FROM flags"
+        )
     return (
-        f"WITH flags AS (SELECT {flags} FROM `{{table}}` "
+        f"WITH flags AS (SELECT {flags}, ARRAY_LENGTH(items) > 0 AS has_products FROM `{{table}}` "
         f"WHERE _TABLE_SUFFIX BETWEEN '{{start_date}}' AND '{{end_date}}' AND event_name = '{event}')\n"
         + "\nUNION ALL\n".join(blocks)
     )

@@ -1,6 +1,7 @@
 from build_sql import (
     co_missing_sql,
     daily_coverage_sql,
+    field_coverage_sql,
     field_present,
     item_present,
     value_type_sql,
@@ -61,7 +62,7 @@ def test_co_missing_sql_counts_each_pair_once():
     )
     assert sql.count("UNION ALL") == 2
     assert "NOT ecommerce.purchase_revenue IS NOT NULL AS purchase_revenue" in sql
-    assert "COUNTIF(transaction_id AND tax) AS missing_both" in sql
+    assert "COUNTIF(TRUE AND transaction_id AND tax) AS missing_both, COUNTIF(TRUE) AS total" in sql
 
 
 def test_value_type_sql_only_counts_planned_pairs():
@@ -72,3 +73,26 @@ def test_value_type_sql_only_counts_planned_pairs():
     )
     assert "COUNTIF(param.value.string_value IS NOT NULL) AS text_values" in sql
     assert sql.endswith("GROUP BY event_date, event_name, field_name")
+
+
+def test_co_missing_sql_counts_items_pairs_only_on_records_with_products():
+    sql = co_missing_sql("add_to_cart", [("items", "quantity", "number"), ("event_params", "page_location", "string")])
+
+    assert "ARRAY_LENGTH(items) > 0 AS has_products" in sql
+    assert "COUNTIF(has_products AND quantity AND page_location) AS missing_both, COUNTIF(has_products) AS total" in sql
+
+
+def test_field_present_reads_geo_device_and_top_level_columns():
+    assert field_present("device", "device_category", "string") == (
+        "device.category IS NOT NULL AND device.category != '(not set)'"
+    )
+    assert field_present("geo", "country", "string") == "geo.country IS NOT NULL AND geo.country != '(not set)'"
+    assert field_present("top_level", "platform", "string") == "platform IS NOT NULL AND platform != '(not set)'"
+    assert field_present("ecommerce", "purchase_revenue", "number") == "ecommerce.purchase_revenue IS NOT NULL"
+
+
+def test_field_coverage_sql_measures_any_planned_ecommerce_field():
+    sql = field_coverage_sql([("purchase", "ecommerce", "transaction_id", "string")])
+
+    assert "COUNTIF(ecommerce.transaction_id IS NOT NULL AND ecommerce.transaction_id != '(not set)')" in sql
+    assert "AND event_name = 'purchase' GROUP BY event_name" in sql

@@ -38,8 +38,9 @@ Full write-ups: [`view_item_list`](findings/001-view-item-list.md), [`purchase`]
 - If a check can't apply to the data, the app says so and why, instead of showing an empty pass. For example, product counts are "Not run on this data" when each record holds one product
 
 **Checks**
+- Checks the tracking plan files first: an unknown type, status or location, a blank cell, or a field listed twice for the same event stops the run with a message naming the file and column, instead of being checked wrongly
 - Compares the tracking plan with the data: planned events that never arrive, events missing from the plan, and deprecated events still being sent. Each becomes a ticket, using the plan's severity rating (e.g. `refund` never arrived: High, because net revenue depends on it)
-- Checks that required `event_params`, `items` and `ecommerce` fields, plus country, device and platform, are present on at least 99% of their events or products. The plan sets how each field is measured, so a field expected on one product per event (e.g. add_to_cart `quantity`) is checked per event. A required field that never appears is reported as never seen, not 0%, since a typo or renamed field in the plan looks the same as a field that is never sent
+- Checks that required `event_params`, `items`, `ecommerce`, geo, device and top-level fields are present on at least 99% of their events or products. The plan sets how each field is measured, so a field expected on one product per event (e.g. add_to_cart `quantity`) is checked per event. A required field that never appears is reported as never seen, not 0%, since a typo or renamed field in the plan looks the same as a field that is never sent
 - Finds the days an event stopped arriving entirely
 - Flags days far below an event's typical count for that weekday. Typical counts ignore days with no data, and some false alarms are expected around holidays
 - Finds days when a required field's coverage fell well below its normal level, on every event in the plan, grouped into stretches (e.g. transaction_id on 50 of 282 purchases on Jan 26–31). Found Dec 30, 2020, which the manual audit missed

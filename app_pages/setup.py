@@ -5,7 +5,7 @@ from datetime import date, datetime
 import pandas as pd
 import streamlit as st
 
-from plan import plan_dir
+from plan import check_events_plan, check_field_plan, plan_dir
 from run_checks import DEMO
 from settings import MIN_FRACTION, SETTINGS_PATH, load_settings, settings_text
 
@@ -24,6 +24,10 @@ REQUIRED_COLUMNS = {
     "event_dependencies.csv": {"event_name", "requires", "reason"},
     "calendar.csv": {"date", "name", "observed"},
 }
+
+
+# Checks on the values in the plan files, run on upload so a file the audit can't use is never saved.
+VALUE_CHECKS = {"events.csv": check_events_plan, "event_fields.csv": check_field_plan}
 
 
 def to_date(text: str) -> date:
@@ -164,9 +168,16 @@ for tab, file_name in zip(st.tabs(list(plan_files)), plan_files.values(), strict
         path = plan_dir() / file_name
         upload = None if DEMO else st.file_uploader(f"Replace {file_name}", type="csv", key=f"upload_{file_name}")
         if upload is not None:
-            missing = REQUIRED_COLUMNS[file_name] - set(pd.read_csv(upload).columns)
-            if missing:
-                st.error(f"This file is missing columns: {', '.join(sorted(missing))}")
+            uploaded = pd.read_csv(upload)
+            missing = REQUIRED_COLUMNS[file_name] - set(uploaded.columns)
+            problem = f"This file is missing columns: {', '.join(sorted(missing))}" if missing else None
+            if problem is None and file_name in VALUE_CHECKS:
+                try:
+                    VALUE_CHECKS[file_name](uploaded)
+                except ValueError as error:
+                    problem = str(error)
+            if problem:
+                st.error(problem, icon=":material/error:")
             elif st.button(f"Use the uploaded {file_name}", type="primary", key=f"use_{file_name}"):
                 path.write_bytes(upload.getvalue())
                 forget_results()

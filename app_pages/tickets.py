@@ -2,6 +2,7 @@
 
 import re
 
+import anthropic
 import streamlit as st
 
 from ai_tickets import (
@@ -58,7 +59,10 @@ for number, problem in enumerate(problems[check], start=1):
                 st.caption("No saved draft for this problem in the demo.")
         elif st.button("Draft ticket", key=f"draft_{key}", icon=":material/edit_note:"):
             with st.spinner("Claude is drafting the ticket..."):
-                drafts[key] = draft_ticket(problem)
+                try:
+                    drafts[key] = draft_ticket(problem)
+                except (RuntimeError, anthropic.APIError) as error:
+                    st.error(f"No ticket drafted: {error}", icon=":material/error:")
         if key in drafts:
             ticket = drafts[key]
             severity = find_severity(ticket)

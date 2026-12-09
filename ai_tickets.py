@@ -1,6 +1,7 @@
 """Draft tickets with Claude from the problem descriptions, and check the numbers in each draft."""
 
 import re
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -74,7 +75,12 @@ def draft_ticket(problem: str) -> str:
 
     if response.stop_reason == "refusal":
         raise RuntimeError("Claude declined to write this ticket.")
-    return next(block.text for block in response.content if block.type == "text")
+    if response.stop_reason == "max_tokens":
+        raise RuntimeError("The ticket was cut off before it was finished, so it was not saved. Try drafting it again.")
+    text = "".join(block.text for block in response.content if block.type == "text").strip()
+    if not text:
+        raise RuntimeError("Claude returned no ticket text. Try drafting it again.")
+    return text
 
 
 def find_unsupported_numbers(ticket: str, problem: str) -> set[str]:
@@ -92,14 +98,19 @@ def find_severity(ticket: str) -> str | None:
     return match.group(1) if match else None
 
 
-def save_drafts(problems: list[str], prefix: str, skip: Callable[[str], bool] = lambda problem: False) -> None:
-    """Draft a ticket for each problem, save it, and print its severity and any numbers not in the check results."""
-    OUTPUT_FOLDER.mkdir(exist_ok=True)
+def save_drafts(
+    problems: list[str],
+    prefix: str,
+    skip: Callable[[str], bool] = lambda problem: False,
+    folder: Path = OUTPUT_FOLDER,
+) -> None:
+    """Draft a ticket for each problem, save it in folder, and print its severity and any numbers not in the check results."""
+    folder.mkdir(exist_ok=True)
     for number, problem in enumerate(problems, start=1):
         if skip(problem):
             continue
         ticket = draft_ticket(problem)
-        (OUTPUT_FOLDER / f"{prefix}{number}.md").write_text(ticket, encoding="utf-8")
+        (folder / f"{prefix}{number}.md").write_text(ticket, encoding="utf-8")
         severity = find_severity(ticket) or "SEVERITY MISSING"
         print(f"{prefix}{number}", severity, find_unsupported_numbers(ticket, problem))
 
@@ -191,12 +202,22 @@ def is_example_ticket(problem: str) -> bool:
 
 
 def draft_all_tickets() -> None:
-    """Clear old drafts, run every check once, then draft a ticket for every problem found."""
-    for old in OUTPUT_FOLDER.glob("*.md"):
-        old.unlink()
-    for check, problems in describe_all(run_all_checks()).items():
-        skip = is_example_ticket if check == "field_gaps" else (lambda problem: False)
-        save_drafts(problems, PREFIXES[check], skip=skip)
+    """Run every check once and draft a ticket for every problem found, replacing the old drafts.
+
+    New drafts are written to a temporary folder first, so if the checks or any draft fail,
+    the old drafts stay as they were.
+    """
+    problems_by_check = describe_all(run_all_checks())
+    with tempfile.TemporaryDirectory() as temporary:
+        new_folder = Path(temporary)
+        for check, problems in problems_by_check.items():
+            skip = is_example_ticket if check == "field_gaps" else (lambda problem: False)
+            save_drafts(problems, PREFIXES[check], skip=skip, folder=new_folder)
+        OUTPUT_FOLDER.mkdir(exist_ok=True)
+        for old in OUTPUT_FOLDER.glob("*.md"):
+            old.unlink()
+        for new in new_folder.glob("*.md"):
+            (OUTPUT_FOLDER / new.name).write_bytes(new.read_bytes())
 
 
 if __name__ == "__main__":

@@ -720,10 +720,11 @@ def test_linked_gaps_keep_only_pairs_missing_together_more_than_chance():
             "missing_a": [179, 179],
             "missing_b": [179, 364],
             "missing_both": [179, 21],
+            "total": [3756, 3756],
         }
     )
 
-    linked = find_linked_gaps(co_missing, totals={"purchase": 3756})
+    linked = find_linked_gaps(co_missing)
 
     assert list(linked["field_b"]) == ["currency"]
 
@@ -752,7 +753,7 @@ def test_coverage_checks_keep_the_same_field_on_different_events_apart():
     assert list(zip(drops["event_name"], drops["event_date"], strict=True)) == [("purchase", "20210110")]
 
 
-def test_linked_gaps_use_each_events_own_total():
+def test_linked_gaps_use_each_pairs_own_total():
     co_missing = pd.DataFrame(
         {
             "event_name": ["purchase", "add_to_cart"],
@@ -761,10 +762,11 @@ def test_linked_gaps_use_each_events_own_total():
             "missing_a": [50, 50],
             "missing_b": [50, 50],
             "missing_both": [50, 50],
+            "total": [100, 10000],
         }
     )
 
-    linked = find_linked_gaps(co_missing, totals={"purchase": 100, "add_to_cart": 10000})
+    linked = find_linked_gaps(co_missing)
 
     assert dict(zip(linked["event_name"], linked["expected"], strict=True)) == {"purchase": 25.0, "add_to_cart": 0.25}
 
@@ -820,3 +822,35 @@ def test_coverage_dips_are_empty_when_every_drop_has_a_field_gap():
     shifts = pd.DataFrame(columns=["event_date", "event_name", "field_name"])
 
     assert describe_coverage_dips(gaps, {}, pd.DataFrame(), drops, shifts, "Jan 2021") == []
+
+
+def test_events_with_any_plan_status_are_not_reported_as_not_in_the_plan():
+    plan = pd.DataFrame(
+        {
+            "event_name": ["purchase", "view_promotion", "checkout_progress"],
+            "status": ["active", "planned", "deprecated"],
+        }
+    )
+
+    results = audit_events(plan, {"purchase", "view_promotion", "checkout_progress", "debug_click"})
+
+    assert results["not_in_plan"] == {"debug_click"}
+    assert results["missing_in_data"] == set()
+    assert results["deprecated_still_firing"] == {"checkout_progress"}
+
+
+def test_type_mismatches_stop_on_an_unknown_type():
+    counts = pd.DataFrame(
+        {
+            "event_date": ["20260101"],
+            "event_name": ["add_to_cart"],
+            "field_name": ["quantity"],
+            "text_values": [3],
+            "number_values": [0],
+            "total": [3],
+        }
+    )
+    plan = pd.DataFrame({"event_name": ["add_to_cart"], "field_name": ["quantity"], "type": ["integer"]})
+
+    with pytest.raises(ValueError, match="integer"):
+        find_type_mismatches(counts, plan)

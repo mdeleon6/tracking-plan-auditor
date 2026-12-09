@@ -11,6 +11,7 @@ from bq import fill_settings, load_sql, run_query
 from build_sql import (
     co_missing_sql,
     daily_coverage_sql,
+    field_coverage_sql,
     items_coverage_per_event_sql,
     items_coverage_per_product_sql,
     value_type_sql,
@@ -68,6 +69,19 @@ def items_coverage(plan: pd.DataFrame, measured_per: str) -> pd.DataFrame:
     return run_query(fill_settings(build(fields))).assign(measured_per=measured_per)
 
 
+def event_row_coverage(plan: pd.DataFrame) -> pd.DataFrame:
+    """Measure the plan's required ecommerce, geo, device and top-level fields, each on its own event."""
+    rows = plan[
+        plan["location"].isin(["ecommerce", "geo", "device", "top_level"])
+        & (plan["required"] == "yes")
+        & (plan["status"] == "active")
+    ]
+    if rows.empty:
+        return pd.DataFrame(columns=["event_name", "field_name", "coverage_rate", "measured_per"])
+    fields = list(zip(rows["event_name"], rows["location"], rows["field_name"], rows["type"], strict=True))
+    return run_query(fill_settings(field_coverage_sql(fields))).assign(measured_per="event")
+
+
 def run_field_check(observed: set[str], settings: dict) -> pd.DataFrame:
     """Compare the field plan with field coverage in BigQuery, for the events that arrived."""
     plan = load_field_plan()
@@ -75,9 +89,8 @@ def run_field_check(observed: set[str], settings: dict) -> pd.DataFrame:
         [
             query("event_params_coverage.sql").assign(measured_per="event"),
             items_coverage(plan, "product"),
-            query("ecommerce_coverage.sql").assign(measured_per="event"),
             items_coverage(plan, "event"),
-            query("country_device_platform_coverage.sql").assign(measured_per="event"),
+            event_row_coverage(plan),
         ]
     )
     required = plan[
@@ -116,7 +129,9 @@ def run_co_missing_check(rows: pd.DataFrame) -> pd.DataFrame:
         fields = list(zip(event_rows["location"], event_rows["field_name"], event_rows["type"], strict=True))
         results.append(run_query(fill_settings(co_missing_sql(event, fields))))
     if not results:
-        return pd.DataFrame(columns=["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both"])
+        return pd.DataFrame(
+            columns=["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both", "total"]
+        )
     return pd.concat(results, ignore_index=True)
 
 
@@ -124,7 +139,14 @@ def run_type_check() -> pd.DataFrame:
     """Find days when an event_params field arrived with a different type than the plan sets."""
     plan = load_field_plan()
     rows = plan[(plan["location"] == "event_params") & (plan["status"] == "active")]
-    counts = run_query(fill_settings(value_type_sql(list(zip(rows["event_name"], rows["field_name"], strict=True)))))
+    if rows.empty:
+        counts = pd.DataFrame(
+            columns=["event_date", "event_name", "field_name", "text_values", "number_values", "total"]
+        )
+    else:
+        counts = run_query(
+            fill_settings(value_type_sql(list(zip(rows["event_name"], rows["field_name"], strict=True))))
+        )
     return find_type_mismatches(counts, rows)
 
 
@@ -155,11 +177,10 @@ def run_all_checks() -> dict:
     rows = rows[rows["event_name"].isin(observed)]
     counts = daily_coverage(rows)
     pairs = list(zip(rows["event_name"], rows["field_name"], strict=True))
-    totals = daily.groupby("event_name")["event_count"].sum().astype(int).to_dict()
     return {
         "events": run_event_check(),
         "field_gaps": run_field_check(observed, settings),
-        "co_missing": find_linked_gaps(run_co_missing_check(rows), totals, alpha=settings["alpha"]),
+        "co_missing": find_linked_gaps(run_co_missing_check(rows), alpha=settings["alpha"]),
         "coverage_drops": find_coverage_drops(
             counts,
             pairs,

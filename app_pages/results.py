@@ -4,13 +4,22 @@ import pandas as pd
 import streamlit as st
 
 from run_checks import DEMO, load_snapshot, run_all_checks
-from settings import run_settings
+from settings import load_settings, run_settings
+
+SOURCE_NAMES = {"bigquery": "BigQuery", "duckdb": "DuckDB"}
 
 
-@st.cache_data(ttl="1h", show_spinner="Running the checks in BigQuery...")
 def load_results() -> dict:
-    """Run every check once and reuse the results for an hour, or load the saved run in the demo."""
-    return load_snapshot() if DEMO else run_all_checks()
+    """Run every check on the current settings and plan, or load the saved run in the demo.
+
+    Not cached: pressing Run audit always reads the data again, so edits to settings.toml,
+    the plan files or the data itself are never hidden behind an older run.
+    """
+    if DEMO:
+        return load_snapshot()
+    source = SOURCE_NAMES.get(load_settings()["source"], "the data source")
+    with st.spinner(f"Running the checks in {source}..."):
+        return run_all_checks()
 
 
 def with_dates(table: pd.DataFrame) -> pd.DataFrame:

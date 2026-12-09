@@ -27,15 +27,18 @@ def find_deprecated_events(deprecated: set[str], observed: set[str]) -> set[str]
 
 
 def audit_events(plan: pd.DataFrame, observed: set[str]) -> dict[str, set[str]]:
-    """Check observed events against the tracking plan."""
-    active = plan[plan["status"] == "active"]
-    planned_events = set(active["event_name"].tolist())
-    deprecated = plan[plan["status"] == "deprecated"]
-    deprecated_events = set(deprecated["event_name"].tolist())
+    """Check observed events against the tracking plan.
 
-    results = compare_events(planned_events, observed - deprecated_events)
-    results["deprecated_still_firing"] = find_deprecated_events(deprecated_events, observed)
-    return results
+    Active events must arrive. Any event listed in the plan, whatever its status, is not "not in the plan";
+    a planned event that already fires is expected soon, so it is not flagged.
+    """
+    active_events = set(plan.loc[plan["status"] == "active", "event_name"])
+    deprecated_events = set(plan.loc[plan["status"] == "deprecated", "event_name"])
+    return {
+        "missing_in_data": active_events - observed,
+        "not_in_plan": observed - set(plan["event_name"]),
+        "deprecated_still_firing": find_deprecated_events(deprecated_events, observed),
+    }
 
 
 def find_field_gaps(
@@ -115,10 +118,14 @@ def find_coverage_shifts(
     return shifts[shifts["chance"] < alpha / max(tests, 1)]
 
 
-def find_linked_gaps(co_missing: pd.DataFrame, totals: dict[str, int], alpha: float = 0.05) -> pd.DataFrame:
-    """Return field pairs missing together far more often than chance, using each event's record count, after a Bonferroni correction."""
-    pairs = co_missing.astype({"missing_a": int, "missing_b": int, "missing_both": int})
-    total = pairs["event_name"].map(totals).astype(int)
+def find_linked_gaps(co_missing: pd.DataFrame, alpha: float = 0.05) -> pd.DataFrame:
+    """Return field pairs missing together far more often than chance, after a Bonferroni correction.
+
+    Each pair carries its own total: the records it was counted on. A pair with a products field is counted
+    only on records with products, the same records the coverage checks use for that field.
+    """
+    pairs = co_missing.astype({"missing_a": int, "missing_b": int, "missing_both": int, "total": int})
+    total = pairs["total"]
     expected = pairs["missing_a"] * pairs["missing_b"] / total
     chance = hypergeom.sf(pairs["missing_both"] - 1, total, pairs["missing_a"], pairs["missing_b"])
     pairs = pairs.assign(expected=expected, chance=chance)
@@ -129,6 +136,9 @@ def find_linked_gaps(co_missing: pd.DataFrame, totals: dict[str, int], alpha: fl
 def find_type_mismatches(counts: pd.DataFrame, plan: pd.DataFrame) -> pd.DataFrame:
     """Return days when a field arrived with a different type than the plan sets, from the value type table."""
     merged = counts.merge(plan[["event_name", "field_name", "type"]], on=["event_name", "field_name"])
+    unknown = sorted(set(merged["type"]) - {"string", "number"})
+    if unknown:
+        raise ValueError(f"Unknown field type in the tracking plan: {', '.join(unknown)}. Use string or number.")
     merged["wrong_type"] = merged["number_values"].where(merged["type"] == "string", merged["text_values"])
     merged["empty_values"] = merged["total"] - merged["text_values"] - merged["number_values"]
     mismatches = merged[merged["wrong_type"] > 0]

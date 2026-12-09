@@ -165,18 +165,21 @@ def value_types(
 def co_missing(
     con: duckdb.DuckDBPyConnection, event: str, fields: list[str], start_date: str, end_date: str
 ) -> pd.DataFrame:
-    """Count one event's rows missing each pair of fields, alone and together, skipping fields with no column."""
+    """Count one event's rows missing each pair of fields, alone and together, and the rows counted, skipping fields with no column."""
     columns = table_columns(con)
     present = [field for field in fields if (event, field) in columns]
     pairs = list(combinations(present, 2))
     if not pairs:
-        return pd.DataFrame(columns=["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both"])
+        return pd.DataFrame(
+            columns=["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both", "total"]
+        )
     flags = ", ".join(f"NOT ({filled(field)}) AS {name(field)}" for field in present)
     blocks = [
         f"""SELECT {text(event)} AS event_name, {text(a)} AS field_a, {text(b)} AS field_b,
         CAST(COUNT_IF({name(a)}) AS BIGINT) AS missing_a,
         CAST(COUNT_IF({name(b)}) AS BIGINT) AS missing_b,
-        CAST(COUNT_IF({name(a)} AND {name(b)}) AS BIGINT) AS missing_both
+        CAST(COUNT_IF({name(a)} AND {name(b)}) AS BIGINT) AS missing_both,
+        CAST(COUNT(*) AS BIGINT) AS total
         FROM flags"""
         for a, b in pairs
     ]

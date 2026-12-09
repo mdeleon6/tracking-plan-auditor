@@ -72,11 +72,10 @@ def run_all_checks_duckdb() -> dict:
         value_types = duck.value_types(
             con, list(zip(typed["event_name"], typed["field_name"], typed["type"], strict=True)), start, end
         )
-    co_missing_columns = ["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both"]
+    co_missing_columns = ["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both", "total"]
     co_missing = (
         pd.concat(missing_pairs, ignore_index=True) if missing_pairs else pd.DataFrame(columns=co_missing_columns)
     )
-    totals = daily.groupby("event_name")["event_count"].sum().astype(int).to_dict()
     dependencies = load_dependencies()
     return {
         "events": audit_events(load_events_plan(), set(daily["event_name"])),
@@ -86,7 +85,7 @@ def run_all_checks_duckdb() -> dict:
             min_coverage=settings["min_coverage"],
             observed=set(daily["event_name"]),
         ),
-        "co_missing": find_linked_gaps(co_missing, totals, alpha=settings["alpha"]),
+        "co_missing": find_linked_gaps(co_missing, alpha=settings["alpha"]),
         "coverage_drops": find_coverage_drops(
             event_daily, arrived_pairs, max_drop=settings["max_drop"], min_records=min_records, alpha=settings["alpha"]
         ),
