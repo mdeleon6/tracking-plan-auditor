@@ -2,6 +2,8 @@ import pandas as pd
 import pytest
 
 import plan
+import run_checks
+from settings import DEFAULTS
 
 EVENTS = "event_name,category,description,status,severity_if_missing,used_in\n"
 FIELDS = "event_name,field_name,location,type,required,field_role,status,measured_per,used_in\n"
@@ -67,7 +69,14 @@ def test_holiday_without_observed_places_shows_just_its_name(plan_folder):
 
 
 def test_locations_must_fit_the_data_source():
-    fields = pd.DataFrame({"location": ["event_params", "column"]})
+    fields = pd.DataFrame(
+        {
+            "event_name": ["purchase", "purchase"],
+            "location": ["event_params", "column"],
+            "field_name": ["value", "tax"],
+            "type": ["number", "number"],
+        }
+    )
 
     with pytest.raises(ValueError, match="location column, which the bigquery source"):
         plan.check_locations(fields, "bigquery")
@@ -75,11 +84,34 @@ def test_locations_must_fit_the_data_source():
         plan.check_locations(fields, "duckdb")
 
 
-def test_ga4_plan_with_an_unknown_device_column_stops_with_a_clear_message():
-    fields = pd.DataFrame({"location": ["device"], "field_name": ["screen_size"]})
+def test_ga4_plan_with_an_unknown_column_stops_with_a_clear_message():
+    fields = pd.DataFrame(
+        {
+            "event_name": ["session_start", "purchase"],
+            "location": ["device", "ecommerce"],
+            "field_name": ["screen_size", "purchase_revenu"],
+            "type": ["string", "number"],
+        }
+    )
 
-    with pytest.raises(ValueError, match=r"device\.screen_size"):
+    with pytest.raises(ValueError, match=r"purchase\.purchase_revenu .* session_start\.screen_size"):
         plan.check_locations(fields, "bigquery")
+
+
+def test_ga4_plan_with_an_odd_event_name_stops_with_a_clear_message():
+    fields = pd.DataFrame(
+        {"event_name": ["add to cart"], "location": ["event_params"], "field_name": ["value"], "type": ["number"]}
+    )
+
+    with pytest.raises(ValueError, match="not plain names: add to cart"):
+        plan.check_locations(fields, "bigquery")
+
+
+def test_blank_dependency_stops_with_a_clear_message(plan_folder):
+    (plan_folder / "event_dependencies.csv").write_text("event_name,requires,reason\npurchase,,checkout first\n")
+
+    with pytest.raises(ValueError, match="requires column has a blank cell"):
+        plan.load_dependencies()
 
 
 def test_only_items_fields_can_be_measured_per_product(plan_folder):
@@ -108,3 +140,16 @@ def test_missing_column_stops_with_a_clear_message(plan_folder):
 
     with pytest.raises(ValueError, match="is missing columns: measured_per"):
         plan.load_field_plan()
+
+
+def test_a_plan_mistake_stops_the_audit_before_any_query(plan_folder, monkeypatch):
+    (plan_folder / "events.csv").write_text(EVENTS + "purchase,ecommerce,Order,Active,high,revenue\n")
+
+    def no_queries(sql):
+        raise AssertionError("BigQuery was queried before the plan was checked")
+
+    monkeypatch.setattr(run_checks, "run_query", no_queries)
+    monkeypatch.setattr(run_checks, "load_settings", lambda: DEFAULTS | {"source": "bigquery"})
+
+    with pytest.raises(ValueError, match="status column has Active"):
+        run_checks.run_all_checks()

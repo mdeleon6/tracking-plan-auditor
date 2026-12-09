@@ -43,7 +43,7 @@ if "results" not in st.session_state:
 try:
     problems = describe_all(st.session_state["results"])
 except ValueError as error:
-    st.error(f"{error} Fix the tracking plan, then run the audit again.", icon=":material/error:")
+    st.error(f"{error} Fix it, then run the audit again.", icon=":material/error:")
     st.stop()
 check = st.segmented_control("Check", list(LABELS), format_func=LABELS.get, default="events", required=True)
 not_run = st.session_state["results"].get("not_run", {})
@@ -62,7 +62,7 @@ for number, problem in enumerate(problems[check], start=1):
                 drafts[key] = saved.read_text(encoding="utf-8")
             else:
                 st.caption("No saved draft for this problem in the demo.")
-        elif not os.environ.get("ANTHROPIC_API_KEY"):
+        elif not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
             st.info(
                 "Set the ANTHROPIC_API_KEY environment variable to draft tickets with Claude.", icon=":material/key:"
             )

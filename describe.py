@@ -135,18 +135,26 @@ def describe_field_gaps(
 
 
 def describe_linked_pairs(co_missing: pd.DataFrame, event_name: str, fields: set[str]) -> list[str]:
-    """Write a line for each flagged pair of the event's fields that went missing together on the same records."""
+    """Write a line for each flagged pair of the event's fields that went missing together on the same records.
+
+    A pair with a products field is counted only on records with products, so when the pairs were counted on
+    different records, each line names its count, or the same field would show different missing counts unexplained.
+    """
     linked = co_missing[
         (co_missing["event_name"] == event_name)
         & (co_missing["missing_both"] > 0)
         & (co_missing["field_a"].isin(fields) | co_missing["field_b"].isin(fields))
     ]
-    return [
-        f"Records missing both {pair['field_a']} and {pair['field_b']}: {pair['missing_both']} "
-        f"({pair['field_a']} missing on {pair['missing_a']}, {pair['field_b']} missing on {pair['missing_b']}; "
-        f"about {round(pair['expected'])} expected if they went missing independently)."
-        for _, pair in linked.iterrows()
-    ]
+    mixed = linked["total"].nunique() > 1
+    lines = []
+    for _, pair in linked.iterrows():
+        counted_on = f" of {pair['total']} records checked for this pair" if mixed else ""
+        lines.append(
+            f"Records missing both {pair['field_a']} and {pair['field_b']}: {pair['missing_both']}{counted_on} "
+            f"({pair['field_a']} missing on {pair['missing_a']}, {pair['field_b']} missing on {pair['missing_b']}; "
+            f"about {round(pair['expected'])} expected if they went missing independently)."
+        )
+    return lines
 
 
 def describe_coverage_dips(

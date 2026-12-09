@@ -3,8 +3,8 @@ from build_sql import (
     daily_coverage_sql,
     field_coverage_sql,
     field_present,
+    ga4_field_problem,
     item_present,
-    unknown_ga4_fields,
     value_type_sql,
 )
 
@@ -113,6 +113,19 @@ def test_nested_device_fields_map_to_ga4_columns():
     assert field_present("device", "device_web_info_browser", "string").startswith(
         "device.web_info.browser IS NOT NULL"
     )
-    assert unknown_ga4_fields([("device", "device_category"), ("geo", "country"), ("device", "screen_size")]) == [
-        "device.screen_size"
-    ]
+
+
+def test_ga4_fields_must_name_a_real_column_of_the_planned_type():
+    assert ga4_field_problem("device", "device_category", "string") is None
+    assert ga4_field_problem("geo", "country", "string") is None
+    assert ga4_field_problem("ecommerce", "purchase_revenue", "number") is None
+    assert ga4_field_problem("top_level", "platform", "string") is None
+    assert ga4_field_problem("event_params", "anything_goes", "string") is None
+    assert ga4_field_problem("device", "screen_size", "string") == "device has no column screen_size"
+    assert ga4_field_problem("ecommerce", "purchase_revenu", "number") == "ecommerce has no column purchase_revenu"
+    assert ga4_field_problem("top_level", "plaform", "string") == "top_level has no column plaform"
+    assert (
+        ga4_field_problem("device", "time_zone_offset_seconds", "string")
+        == "device.time_zone_offset_seconds holds a number, not a string"
+    )
+    assert ga4_field_problem("device", "web_info.browser", "string").startswith("not a plain name")

@@ -105,8 +105,8 @@ def field_coverage(
         if (event, field) in columns
     ]
     if not parts:
-        return pd.DataFrame(columns=["event_name", "field_name", "coverage_rate", "measured_per"])
-    return con.sql(" UNION ALL ".join(parts)).df().assign(measured_per="event")
+        return pd.DataFrame(columns=["event_name", "field_name", "location", "coverage_rate", "measured_per"])
+    return con.sql(" UNION ALL ".join(parts)).df().assign(location="column", measured_per="event")
 
 
 def daily_coverage(

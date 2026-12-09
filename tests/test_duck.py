@@ -37,7 +37,7 @@ def test_field_coverage_skips_events_with_no_rows_in_the_date_range():
     coverage = duck.field_coverage(con, [(EVENT, TIER)], "20250101", "20250131")
 
     assert coverage.empty
-    assert list(coverage.columns) == ["event_name", "field_name", "coverage_rate", "measured_per"]
+    assert set(coverage.columns) == {"event_name", "field_name", "location", "coverage_rate", "measured_per"}
 
 
 def test_value_types_catch_text_in_number_fields_and_numbers_in_text_fields():

@@ -96,6 +96,9 @@ with fields:
             "missing_a": st.column_config.NumberColumn("Missing A"),
             "missing_b": st.column_config.NumberColumn("Missing B"),
             "missing_both": st.column_config.NumberColumn("Missing both"),
+            "total": st.column_config.NumberColumn(
+                "Records checked", help="Pairs with a products field are counted only on records with products."
+            ),
             "expected": st.column_config.NumberColumn("Expected by chance", format="%.1f"),
             "chance": st.column_config.NumberColumn(
                 "Chance",

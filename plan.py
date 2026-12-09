@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from build_sql import unknown_ga4_fields
+from build_sql import PLAIN_NAME, ga4_field_problem
 from settings import load_settings
 
 # Set to use another plan folder than settings.toml names, e.g. in tests.
@@ -125,12 +125,32 @@ def check_locations(plan: pd.DataFrame, source: str) -> None:
             f"Use one of: {', '.join(sorted(allowed))}, or change source in settings.toml."
         )
     if source == "bigquery":
-        unknown = unknown_ga4_fields(list(zip(plan["location"], plan["field_name"], strict=True)))
-        if unknown:
-            raise ValueError(
-                f"event_fields.csv has geo or device fields that the GA4 export doesn't have: {', '.join(unknown)}. "
-                "Use the GA4 column name, e.g. device_category for device.category."
-            )
+        check_ga4_names(plan)
+
+
+def check_ga4_names(plan: pd.DataFrame) -> None:
+    """Stop before any query runs when a field or event name would make the GA4 queries fail.
+
+    Names go into the SQL as written, and fields outside event_params and items are read from GA4 export columns,
+    so each must name a real column holding the planned type.
+    """
+    odd_events = sorted({str(event) for event in plan["event_name"] if not PLAIN_NAME.fullmatch(str(event))})
+    if odd_events:
+        raise ValueError(
+            f"event_fields.csv has event names that are not plain names: {', '.join(odd_events)}. "
+            "Use letters, digits and underscores only."
+        )
+    rows = zip(plan["event_name"], plan["location"], plan["field_name"], plan["type"], strict=True)
+    problems = []
+    for event, location, field, field_type in rows:
+        problem = ga4_field_problem(location, field, field_type)
+        if problem:
+            problems.append(f"{event}.{field} ({problem})")
+    if problems:
+        raise ValueError(
+            f"event_fields.csv has fields the GA4 export can't hold as planned: {'; '.join(sorted(problems))}. "
+            "Use the GA4 column name and type, e.g. device_category (string) for device.category."
+        )
 
 
 def load_events_plan() -> pd.DataFrame:
@@ -147,12 +167,20 @@ def load_field_plan() -> pd.DataFrame:
     return plan
 
 
+def check_dependencies(dependencies: pd.DataFrame) -> None:
+    """Check the dependency file's columns, and that every row names both events."""
+    check_columns(dependencies, "event_dependencies.csv")
+    check_names(dependencies, ["event_name", "requires"], "event_dependencies.csv")
+
+
 def load_dependencies() -> pd.DataFrame | None:
-    """Read the event dependencies, or return None if the plan has none."""
+    """Read and check the event dependencies, or return None if the plan has none."""
     path = plan_dir() / "event_dependencies.csv"
     if not path.exists():
         return None
-    return pd.read_csv(path)
+    dependencies = pd.read_csv(path)
+    check_dependencies(dependencies)
+    return dependencies
 
 
 def load_event_severities() -> dict[str, str]:

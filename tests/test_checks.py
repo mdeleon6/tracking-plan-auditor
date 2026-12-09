@@ -25,6 +25,7 @@ from describe import (
     describe_dependency_breaks,
     describe_event_audit,
     describe_field_gaps,
+    describe_linked_pairs,
     describe_low_days_by_event,
     describe_low_days_together,
     describe_missing_days,
@@ -52,7 +53,13 @@ def test_field_gaps_skip_events_that_never_arrived():
         }
     )
     coverage = pd.DataFrame(
-        {"event_name": ["purchase"], "field_name": ["value"], "coverage_rate": [0.5], "measured_per": ["event"]}
+        {
+            "event_name": ["purchase"],
+            "field_name": ["value"],
+            "location": ["column"],
+            "coverage_rate": [0.5],
+            "measured_per": ["event"],
+        }
     )
 
     gaps = find_field_gaps(required, coverage, observed={"purchase"})
@@ -115,6 +122,7 @@ def test_field_gaps_finds_low_and_missing_fields():
         {
             "event_name": ["purchase", "purchase", "purchase"],
             "field_name": ["value", "tax", "currency"],
+            "location": ["event_params", "event_params", "event_params"],
             "measured_per": ["event", "event", "event"],
         }
     )
@@ -122,6 +130,7 @@ def test_field_gaps_finds_low_and_missing_fields():
         {
             "event_name": ["purchase", "purchase"],
             "field_name": ["value", "tax"],
+            "location": ["event_params", "event_params"],
             "measured_per": ["event", "event"],
             "coverage_rate": [1.0, 0.92],
         }
@@ -188,6 +197,7 @@ def test_groups_fields_with_same_event_and_rate():
             "missing_a": [8, 3],
             "missing_b": [27, 3],
             "missing_both": [8, 3],
+            "total": [450, 120],
             "expected": [0.5, 0.2],
         }
     )
@@ -215,7 +225,9 @@ def test_describes_fields_that_never_appear():
             "never_seen": [True],
         }
     )
-    co_missing = pd.DataFrame(columns=["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both"])
+    co_missing = pd.DataFrame(
+        columns=["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both", "total"]
+    )
     drops = pd.DataFrame(columns=["event_name", "field_name", "event_date", "present", "total", "typical"])
 
     problem = describe_field_gaps(gaps, {}, co_missing, drops)[0]
@@ -371,6 +383,7 @@ def test_field_gaps_uses_the_plans_measurement():
         {
             "event_name": ["add_to_cart"],
             "field_name": ["quantity"],
+            "location": ["items"],
             "measured_per": ["event"],
         }
     )
@@ -378,6 +391,7 @@ def test_field_gaps_uses_the_plans_measurement():
         {
             "event_name": ["add_to_cart", "add_to_cart"],
             "field_name": ["quantity", "quantity"],
+            "location": ["items", "items"],
             "measured_per": ["product", "event"],
             "coverage_rate": [0.06, 0.64],
         }
@@ -694,6 +708,7 @@ def test_field_gaps_mark_fields_that_never_appear():
         {
             "event_name": ["purchase", "purchase"],
             "field_name": ["transaction_id", "transactionId"],
+            "location": ["event_params", "event_params"],
             "measured_per": ["event", "event"],
         }
     )
@@ -701,6 +716,7 @@ def test_field_gaps_mark_fields_that_never_appear():
         {
             "event_name": ["purchase"],
             "field_name": ["transaction_id"],
+            "location": ["event_params"],
             "measured_per": ["event"],
             "coverage_rate": [0.5],
         }
@@ -788,7 +804,7 @@ def test_coverage_dips_describe_fields_that_pass_overall_but_dropped_on_some_day
         columns=["event_date", "event_name", "field_name", "present", "total", "coverage", "before", "after"]
     )
     co_missing = pd.DataFrame(
-        columns=["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both", "expected"]
+        columns=["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both", "total", "expected"]
     )
 
     problems = describe_coverage_dips(
@@ -843,3 +859,55 @@ def test_events_with_any_plan_status_are_not_reported_as_not_in_the_plan():
 def test_no_dependencies_means_no_breaks():
     daily = pd.DataFrame({"event_date": ["20260101"], "event_name": ["purchase"], "event_count": [5]})
     assert find_dependency_breaks(daily, None).empty
+
+
+def test_field_gaps_use_the_coverage_of_the_planned_location():
+    required = pd.DataFrame(
+        {
+            "event_name": ["purchase"],
+            "field_name": ["transaction_id"],
+            "location": ["ecommerce"],
+            "measured_per": ["event"],
+        }
+    )
+    coverage = pd.DataFrame(
+        {
+            "event_name": ["purchase", "purchase"],
+            "field_name": ["transaction_id", "transaction_id"],
+            "location": ["event_params", "ecommerce"],
+            "measured_per": ["event", "event"],
+            "coverage_rate": [1.0, 0.6],
+        }
+    )
+
+    gaps = find_field_gaps(required, coverage)
+
+    assert list(gaps["coverage_rate"]) == [0.6]
+
+
+def linked_pairs(totals: list[int]) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "event_name": ["add_to_cart", "add_to_cart"],
+            "field_a": ["value", "value"],
+            "field_b": ["currency", "quantity"],
+            "missing_a": [200, 150],
+            "missing_b": [200, 150],
+            "missing_both": [200, 150],
+            "total": totals,
+            "expected": [10.0, 8.0],
+        }
+    )
+
+
+def test_linked_pairs_name_the_records_checked_when_pairs_were_counted_on_different_records():
+    lines = describe_linked_pairs(linked_pairs([1000, 600]), "add_to_cart", {"value"})
+
+    assert "currency: 200 of 1000 records checked for this pair (" in lines[0]
+    assert "quantity: 150 of 600 records checked for this pair (" in lines[1]
+
+
+def test_linked_pairs_leave_the_count_out_when_every_pair_was_counted_on_the_same_records():
+    lines = describe_linked_pairs(linked_pairs([1000, 1000]), "add_to_cart", {"value"})
+
+    assert "records checked" not in "".join(lines)

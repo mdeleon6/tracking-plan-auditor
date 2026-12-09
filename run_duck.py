@@ -48,7 +48,10 @@ def run_all_checks_duckdb() -> dict:
     settings = load_settings()
     start, end = settings["start_date"], settings["end_date"]
     min_records = settings["min_records_per_day"]
+    # Read and check every plan file before the first query.
+    events = load_events_plan()
     plan = load_field_plan()
+    dependencies = load_dependencies()
     check_locations(plan, "duckdb")
     typed = active_columns(plan)
     fields = typed[typed["required"] == "yes"]
@@ -72,7 +75,7 @@ def run_all_checks_duckdb() -> dict:
         pd.concat(missing_pairs, ignore_index=True) if missing_pairs else pd.DataFrame(columns=CO_MISSING_COLUMNS)
     )
     return {
-        "events": audit_events(load_events_plan(), set(daily["event_name"])),
+        "events": audit_events(events, set(daily["event_name"])),
         "field_gaps": find_field_gaps(
             fields[["event_name", "field_name", "location", "measured_per"]],
             field_coverage,
@@ -92,7 +95,7 @@ def run_all_checks_duckdb() -> dict:
             alpha=settings["alpha"],
         ),
         "type_mismatches": find_type_mismatches(value_types, typed),
-        "dependency_breaks": find_dependency_breaks(daily, load_dependencies(), alpha=settings["alpha"]),
+        "dependency_breaks": find_dependency_breaks(daily, dependencies, alpha=settings["alpha"]),
         "repeated_item_counts": NO_ITEM_CHECK,
         "item_count_events_checked": set(),
         "not_run": {

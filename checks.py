@@ -42,7 +42,7 @@ def find_field_gaps(
     """Return required fields whose coverage is below min_coverage, skipping events not in observed, which the event check already reports."""
     if observed is not None:
         required = required[required["event_name"].isin(observed)]
-    merged = required.merge(coverage, on=["event_name", "field_name", "measured_per"], how="left")
+    merged = required.merge(coverage, on=["event_name", "field_name", "location", "measured_per"], how="left")
     merged["never_seen"] = merged["coverage_rate"].isna()
     merged["coverage_rate"] = merged["coverage_rate"].fillna(0)
     return merged[merged["coverage_rate"] < min_coverage]
