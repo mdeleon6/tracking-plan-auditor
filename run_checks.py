@@ -65,7 +65,7 @@ def items_coverage(plan: pd.DataFrame, measured_per: str) -> pd.DataFrame:
     return run_query(fill_settings(build(fields))).assign(measured_per=measured_per)
 
 
-def run_field_check(observed: set[str]) -> pd.DataFrame:
+def run_field_check(observed: set[str], settings: dict) -> pd.DataFrame:
     """Compare the field plan with field coverage in BigQuery, for the events that arrived."""
     plan = load_field_plan()
     coverage = pd.concat([
@@ -80,7 +80,7 @@ def run_field_check(observed: set[str]) -> pd.DataFrame:
         & (plan["location"].isin(["event_params", "items", "ecommerce", "geo", "device", "top_level"]))
         & (plan["status"] == "active")
     ][["event_name", "field_name", "location", "measured_per"]]
-    return find_field_gaps(required, coverage, observed=observed)
+    return find_field_gaps(required, coverage, min_coverage=settings["min_coverage"], observed=observed)
 
 
 def per_event_fields(event: str) -> pd.DataFrame:
@@ -106,19 +106,23 @@ def run_co_missing_check() -> pd.DataFrame:
     return run_query(fill_settings(co_missing_sql("purchase", fields)))
 
 
-def run_coverage_drop_check() -> pd.DataFrame:
+def run_coverage_drop_check(settings: dict) -> pd.DataFrame:
     """Find days when a required purchase field's coverage dropped well below normal."""
     counts = daily_coverage("purchase")
     fields = per_event_fields("purchase")["field_name"].tolist()
-    min_records = load_settings()["min_records_per_day"]
-    return find_coverage_drops(counts, fields, min_records=min_records).assign(event_name="purchase")
+    return find_coverage_drops(
+        counts, fields, max_drop=settings["max_drop"],
+        min_records=settings["min_records_per_day"], alpha=settings["alpha"],
+    ).assign(event_name="purchase")
 
 
-def run_coverage_shift_check() -> pd.DataFrame:
-    """Find days when add_to_cart quantity coverage fell well below the week before."""
+def run_coverage_shift_check(settings: dict) -> pd.DataFrame:
+    """Find days when add_to_cart quantity coverage fell well below the days before."""
     counts = daily_coverage("add_to_cart")
-    min_records = load_settings()["min_records_per_day"]
-    return find_coverage_shifts(counts, ["quantity"], min_records=min_records).assign(event_name="add_to_cart")
+    return find_coverage_shifts(
+        counts, ["quantity"], window=settings["shift_window_days"], max_drop=settings["max_drop"],
+        min_records=settings["min_records_per_day"], alpha=settings["alpha"],
+    ).assign(event_name="add_to_cart")
 
 
 def run_type_check() -> pd.DataFrame:
@@ -129,18 +133,18 @@ def run_type_check() -> pd.DataFrame:
     return find_type_mismatches(counts, rows)
 
 
-def run_dependency_check(daily: pd.DataFrame) -> pd.DataFrame:
+def run_dependency_check(daily: pd.DataFrame, settings: dict) -> pd.DataFrame:
     """Find events that fired more often than the event they require."""
     dependencies = load_dependencies()
     if dependencies is None:
         return pd.DataFrame(columns=["event_date", "event_name", "requires", "reason", "event_count", "required_count"])
-    return find_dependency_breaks(daily, dependencies)
+    return find_dependency_breaks(daily, dependencies, alpha=settings["alpha"])
 
 
-def run_item_count_check() -> tuple[pd.DataFrame, set[str]]:
+def run_item_count_check(settings: dict) -> tuple[pd.DataFrame, set[str]]:
     """Find events where most records carry the same number of products, and return every event checked."""
     counts = query("items_per_event.sql")
-    return find_repeated_item_counts(counts), set(counts["event_name"])
+    return find_repeated_item_counts(counts, min_share=settings["repeated_count_share"]), set(counts["event_name"])
 
 
 def run_all_checks() -> dict:
@@ -150,22 +154,23 @@ def run_all_checks() -> dict:
         return run_all_checks_duckdb()
     daily = daily_event_counts()
     check_has_data(daily, settings["start_date"], settings["end_date"])
-    repeated, checked = run_item_count_check()
+    repeated, checked = run_item_count_check(settings)
     purchases = int(daily.loc[daily["event_name"] == "purchase", "event_count"].sum())
     return {
         "events": run_event_check(),
-        "field_gaps": run_field_check(set(daily["event_name"])),
-        "co_missing": find_linked_gaps(run_co_missing_check(), purchases),
-        "coverage_drops": run_coverage_drop_check(),
-        "coverage_shifts": run_coverage_shift_check(),
+        "field_gaps": run_field_check(set(daily["event_name"]), settings),
+        "co_missing": find_linked_gaps(run_co_missing_check(), purchases, alpha=settings["alpha"]),
+        "coverage_drops": run_coverage_drop_check(settings),
+        "coverage_shifts": run_coverage_shift_check(settings),
         "type_mismatches": run_type_check(),
-        "dependency_breaks": run_dependency_check(daily),
+        "dependency_breaks": run_dependency_check(daily, settings),
         "repeated_item_counts": repeated,
         "item_count_events_checked": checked,
         "not_run": {},
         "daily_event_counts": daily,
         "missing_days": find_missing_days(daily),
-        "low_days": find_low_days(daily),
+        "low_days": find_low_days(daily, min_ratio=settings["low_day_ratio"]),
+        "settings": settings,
     }
 
 

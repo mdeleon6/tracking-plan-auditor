@@ -3,8 +3,10 @@ from pathlib import Path
 
 import pytest
 
+from ai_tickets import describe_all
 import plan
 import run_duck
+from settings import DEFAULTS
 from samples import make_shop_db
 
 ROOT = Path(__file__).parent.parent
@@ -14,7 +16,7 @@ ROOT = Path(__file__).parent.parent
 def results(tmp_path_factory):
     """Build the shop database in a temporary folder and run every check on it once."""
     database = tmp_path_factory.mktemp("shop") / "shop.duckdb"
-    settings = {"database": str(database), "start_date": "20260101", "end_date": "20260331", "min_records_per_day": 1}
+    settings = DEFAULTS | {"database": str(database), "start_date": "20260101", "end_date": "20260331", "min_records_per_day": 1}
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(make_shop_db, "DB_PATH", database)
         patch.setattr(run_duck, "load_settings", lambda: settings)
@@ -79,3 +81,17 @@ def test_coverage_shifts(results):
     shifts = results["coverage_shifts"]
     assert set(shifts["field_name"]) == {"transaction_id"}
     assert list(shifts["event_date"]) == ["20260223", "20260224", "20260225", "20260226", "20260227"]
+
+
+def test_settings_saved_with_results(results):
+    assert results["settings"]["min_coverage"] == 0.99
+
+
+def test_checks_and_descriptions_use_the_thresholds_in_settings(results, monkeypatch):
+    monkeypatch.setattr(run_duck, "load_settings", lambda: results["settings"] | {"min_coverage": 0.95})
+
+    looser = run_duck.run_all_checks_duckdb()
+    text = "\n".join(describe_all(looser)["field_gaps"])
+
+    assert list(looser["field_gaps"]["field_name"]) == ["shipping_tier"]
+    assert "below 0.95" in text

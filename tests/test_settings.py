@@ -44,3 +44,15 @@ def test_plan_folder_can_be_overridden(tmp_path, monkeypatch):
     monkeypatch.setattr(plan, "PLAN_DIR", tmp_path)
 
     assert plan.plan_dir() == tmp_path
+
+
+def test_changed_thresholds_save_and_read_back_rounded():
+    values = settings.DEFAULTS | {
+        "billing_project": "p", "table": "t", "start_date": "20201101", "end_date": "20210131",
+        "alpha": 0.1 + 0.2, "shift_window_days": 14,
+    }
+
+    loaded = tomllib.loads(settings.settings_text(values))
+
+    assert loaded["alpha"] == 0.3
+    assert loaded["shift_window_days"] == 14
