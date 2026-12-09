@@ -66,6 +66,7 @@ def run_all_checks_duckdb() -> dict:
         missing_pairs = [
             duck.co_missing(con, event, event_rows["field_name"].tolist(), start, end)
             for event, event_rows in arrived.groupby("event_name")
+            if len(event_rows) >= 2
         ]
         value_types = duck.value_types(con, list(zip(typed["event_name"], typed["field_name"], typed["type"], strict=True)), start, end)
     co_missing_columns = ["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both"]
