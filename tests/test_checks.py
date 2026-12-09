@@ -5,7 +5,6 @@ from ai_tickets import find_unsupported_numbers
 from checks import (
     audit_events,
     check_has_data,
-    compare_events,
     daily_field_coverage,
     find_coverage_drops,
     find_coverage_shifts,
@@ -61,22 +60,24 @@ def test_field_gaps_skip_events_that_never_arrived():
     assert list(gaps["event_name"]) == ["purchase"]
 
 
+def active_plan(events: set[str]) -> pd.DataFrame:
+    return pd.DataFrame({"event_name": sorted(events), "status": "active"})
+
+
 def test_finds_missing_and_unplanned_events():
-    planned = {"event1", "event2", "event3"}
-    observed = {"event2", "event4"}
-    result = compare_events(planned, observed)
+    result = audit_events(active_plan({"event1", "event2", "event3"}), {"event2", "event4"})
     assert result["missing_in_data"] == {"event1", "event3"}
     assert result["not_in_plan"] == {"event4"}
 
 
 def test_no_differences():
-    result = compare_events({"a", "b"}, {"a", "b"})
+    result = audit_events(active_plan({"a", "b"}), {"a", "b"})
     assert result["missing_in_data"] == set()
     assert result["not_in_plan"] == set()
 
 
 def test_nothing_observed():
-    result = compare_events({"a", "b"}, set())
+    result = audit_events(active_plan({"a", "b"}), set())
     assert result["missing_in_data"] == {"a", "b"}
     assert result["not_in_plan"] == set()
 
@@ -839,18 +840,6 @@ def test_events_with_any_plan_status_are_not_reported_as_not_in_the_plan():
     assert results["deprecated_still_firing"] == {"checkout_progress"}
 
 
-def test_type_mismatches_stop_on_an_unknown_type():
-    counts = pd.DataFrame(
-        {
-            "event_date": ["20260101"],
-            "event_name": ["add_to_cart"],
-            "field_name": ["quantity"],
-            "text_values": [3],
-            "number_values": [0],
-            "total": [3],
-        }
-    )
-    plan = pd.DataFrame({"event_name": ["add_to_cart"], "field_name": ["quantity"], "type": ["integer"]})
-
-    with pytest.raises(ValueError, match="integer"):
-        find_type_mismatches(counts, plan)
+def test_no_dependencies_means_no_breaks():
+    daily = pd.DataFrame({"event_date": ["20260101"], "event_name": ["purchase"], "event_count": [5]})
+    assert find_dependency_breaks(daily, None).empty

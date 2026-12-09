@@ -17,6 +17,7 @@ from build_sql import (
     value_type_sql,
 )
 from checks import (
+    CO_MISSING_COLUMNS,
     audit_events,
     check_has_data,
     find_coverage_drops,
@@ -29,7 +30,7 @@ from checks import (
     find_repeated_item_counts,
     find_type_mismatches,
 )
-from plan import check_locations, load_dependencies, load_events_plan, load_field_plan
+from plan import SOURCE_LOCATIONS, check_locations, load_dependencies, load_events_plan, load_field_plan
 from run_duck import run_all_checks_duckdb
 from settings import load_settings
 
@@ -72,7 +73,7 @@ def items_coverage(plan: pd.DataFrame, measured_per: str) -> pd.DataFrame:
 def event_row_coverage(plan: pd.DataFrame) -> pd.DataFrame:
     """Measure the plan's required ecommerce, geo, device and top-level fields, each on its own event."""
     rows = plan[
-        plan["location"].isin(["ecommerce", "geo", "device", "top_level"])
+        plan["location"].isin(SOURCE_LOCATIONS["bigquery"] - {"event_params", "items"})
         & (plan["required"] == "yes")
         & (plan["status"] == "active")
     ]
@@ -82,9 +83,8 @@ def event_row_coverage(plan: pd.DataFrame) -> pd.DataFrame:
     return run_query(fill_settings(field_coverage_sql(fields))).assign(measured_per="event")
 
 
-def run_field_check(observed: set[str], settings: dict) -> pd.DataFrame:
+def run_field_check(plan: pd.DataFrame, observed: set[str], settings: dict) -> pd.DataFrame:
     """Compare the field plan with field coverage in BigQuery, for the events that arrived."""
-    plan = load_field_plan()
     coverage = pd.concat(
         [
             query("event_params_coverage.sql").assign(measured_per="event"),
@@ -93,23 +93,15 @@ def run_field_check(observed: set[str], settings: dict) -> pd.DataFrame:
             event_row_coverage(plan),
         ]
     )
-    required = plan[
-        (plan["required"] == "yes")
-        & (plan["location"].isin(["event_params", "items", "ecommerce", "geo", "device", "top_level"]))
-        & (plan["status"] == "active")
-    ][["event_name", "field_name", "location", "measured_per"]]
+    required = plan[(plan["required"] == "yes") & (plan["status"] == "active")][
+        ["event_name", "field_name", "location", "measured_per"]
+    ]
     return find_field_gaps(required, coverage, min_coverage=settings["min_coverage"], observed=observed)
 
 
-def per_event_fields() -> pd.DataFrame:
+def per_event_fields(plan: pd.DataFrame) -> pd.DataFrame:
     """Return the plan's required, active fields measured per event, for every event."""
-    plan = load_field_plan()
-    return plan[
-        (plan["required"] == "yes")
-        & (plan["status"] == "active")
-        & (plan["measured_per"] == "event")
-        & (plan["location"].isin(["event_params", "ecommerce", "items", "geo", "device", "top_level"]))
-    ]
+    return plan[(plan["required"] == "yes") & (plan["status"] == "active") & (plan["measured_per"] == "event")]
 
 
 def daily_coverage(rows: pd.DataFrame) -> pd.DataFrame:
@@ -129,15 +121,12 @@ def run_co_missing_check(rows: pd.DataFrame) -> pd.DataFrame:
         fields = list(zip(event_rows["location"], event_rows["field_name"], event_rows["type"], strict=True))
         results.append(run_query(fill_settings(co_missing_sql(event, fields))))
     if not results:
-        return pd.DataFrame(
-            columns=["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both", "total"]
-        )
+        return pd.DataFrame(columns=CO_MISSING_COLUMNS)
     return pd.concat(results, ignore_index=True)
 
 
-def run_type_check() -> pd.DataFrame:
+def run_type_check(plan: pd.DataFrame) -> pd.DataFrame:
     """Find days when an event_params field arrived with a different type than the plan sets."""
-    plan = load_field_plan()
     rows = plan[(plan["location"] == "event_params") & (plan["status"] == "active")]
     if rows.empty:
         counts = pd.DataFrame(
@@ -152,10 +141,7 @@ def run_type_check() -> pd.DataFrame:
 
 def run_dependency_check(daily: pd.DataFrame, settings: dict) -> pd.DataFrame:
     """Find events that fired more often than the event they require."""
-    dependencies = load_dependencies()
-    if dependencies is None:
-        return pd.DataFrame(columns=["event_date", "event_name", "requires", "reason", "event_count", "required_count"])
-    return find_dependency_breaks(daily, dependencies, alpha=settings["alpha"])
+    return find_dependency_breaks(daily, load_dependencies(), alpha=settings["alpha"])
 
 
 def run_item_count_check(settings: dict) -> tuple[pd.DataFrame, set[str]]:
@@ -169,18 +155,19 @@ def run_all_checks() -> dict:
     settings = load_settings()
     if settings["source"] == "duckdb":
         return run_all_checks_duckdb()
-    check_locations(load_field_plan(), "bigquery")
+    plan = load_field_plan()
+    check_locations(plan, "bigquery")
     daily = daily_event_counts()
     check_has_data(daily, settings["start_date"], settings["end_date"])
     repeated, checked = run_item_count_check(settings)
     observed = set(daily["event_name"])
-    rows = per_event_fields()
+    rows = per_event_fields(plan)
     rows = rows[rows["event_name"].isin(observed)]
     counts = daily_coverage(rows)
     pairs = list(zip(rows["event_name"], rows["field_name"], strict=True))
     return {
         "events": run_event_check(),
-        "field_gaps": run_field_check(observed, settings),
+        "field_gaps": run_field_check(plan, observed, settings),
         "co_missing": find_linked_gaps(run_co_missing_check(rows), alpha=settings["alpha"]),
         "coverage_drops": find_coverage_drops(
             counts,
@@ -197,7 +184,7 @@ def run_all_checks() -> dict:
             min_records=settings["min_records_per_day"],
             alpha=settings["alpha"],
         ),
-        "type_mismatches": run_type_check(),
+        "type_mismatches": run_type_check(plan),
         "dependency_breaks": run_dependency_check(daily, settings),
         "repeated_item_counts": repeated,
         "item_count_events_checked": checked,

@@ -1,6 +1,7 @@
 """Draft tickets with Claude from the problem descriptions, and check the numbers in each draft."""
 
 import re
+import shutil
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -217,7 +218,7 @@ def draft_all_tickets() -> None:
         for old in OUTPUT_FOLDER.glob("*.md"):
             old.unlink()
         for new in new_folder.glob("*.md"):
-            (OUTPUT_FOLDER / new.name).write_bytes(new.read_bytes())
+            shutil.copy(new, OUTPUT_FOLDER)
 
 
 if __name__ == "__main__":

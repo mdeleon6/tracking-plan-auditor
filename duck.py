@@ -5,6 +5,8 @@ from itertools import combinations
 import duckdb
 import pandas as pd
 
+from checks import CO_MISSING_COLUMNS
+
 # event_date as YYYYMMDD text, whether the column is a DATE, a TIMESTAMP, or text like 20260101 or 2026-01-01.
 DAY = "replace(left(CAST(event_date AS VARCHAR), 10), '-', '')"
 
@@ -170,9 +172,7 @@ def co_missing(
     present = [field for field in fields if (event, field) in columns]
     pairs = list(combinations(present, 2))
     if not pairs:
-        return pd.DataFrame(
-            columns=["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both", "total"]
-        )
+        return pd.DataFrame(columns=CO_MISSING_COLUMNS)
     flags = ", ".join(f"NOT ({filled(field)}) AS {name(field)}" for field in present)
     blocks = [
         f"""SELECT {text(event)} AS event_name, {text(a)} AS field_a, {text(b)} AS field_b,

@@ -64,6 +64,7 @@ def test_co_missing_sql_counts_each_pair_once():
     assert sql.count("UNION ALL") == 2
     assert "NOT (ecommerce.purchase_revenue IS NOT NULL) AS purchase_revenue" in sql
     assert "COUNTIF(TRUE AND transaction_id AND tax) AS missing_both, COUNTIF(TRUE) AS total" in sql
+    assert "items" not in sql
 
 
 def test_value_type_sql_only_counts_planned_pairs():

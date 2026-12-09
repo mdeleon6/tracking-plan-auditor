@@ -4,9 +4,7 @@ import pandas as pd
 import streamlit as st
 
 from run_checks import DEMO, load_snapshot, run_all_checks
-from settings import load_settings, run_settings
-
-SOURCE_NAMES = {"bigquery": "BigQuery", "duckdb": "DuckDB"}
+from settings import SOURCES, load_settings, run_settings
 
 
 def load_results() -> dict:
@@ -17,7 +15,7 @@ def load_results() -> dict:
     """
     if DEMO:
         return load_snapshot()
-    source = SOURCE_NAMES.get(load_settings()["source"], "the data source")
+    source = SOURCES[load_settings()["source"]]
     with st.spinner(f"Running the checks in {source}..."):
         return run_all_checks()
 

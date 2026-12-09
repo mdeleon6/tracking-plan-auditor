@@ -84,7 +84,8 @@ def run_settings(results: dict) -> dict:
     return load_settings() | {key: DEFAULTS[key] for key in THRESHOLD_SETTINGS}
 
 
-SOURCES = ("bigquery", "duckdb")
+# The data sources the audit can read, with the names shown in the app.
+SOURCES = {"bigquery": "BigQuery", "duckdb": "DuckDB"}
 
 
 def check_thresholds(values: dict) -> None:

@@ -98,3 +98,13 @@ def test_blank_event_names_stop_with_a_clear_message(plan_folder):
 
     with pytest.raises(ValueError, match="event_name column has a blank cell"):
         plan.load_events_plan()
+
+
+def test_missing_column_stops_with_a_clear_message(plan_folder):
+    (plan_folder / "event_fields.csv").write_text(
+        "event_name,field_name,location,type,required,status,used_in\n"
+        "purchase,value,event_params,number,yes,active,revenue\n"
+    )
+
+    with pytest.raises(ValueError, match="is missing columns: measured_per"):
+        plan.load_field_plan()

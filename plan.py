@@ -10,13 +10,37 @@ from settings import load_settings
 # Set to use another plan folder than settings.toml names, e.g. in tests.
 PLAN_DIR: Path | None = None
 
+# Where each data source keeps fields: GA4 in BigQuery nests them, a table per event stores each as a column.
+SOURCE_LOCATIONS = {
+    "bigquery": {"event_params", "items", "ecommerce", "geo", "device", "top_level"},
+    "duckdb": {"column"},
+}
+
+# The columns each plan file needs.
+REQUIRED_COLUMNS = {
+    "events.csv": {"event_name", "status", "severity_if_missing", "used_in"},
+    "event_fields.csv": {
+        "event_name",
+        "field_name",
+        "location",
+        "type",
+        "required",
+        "status",
+        "measured_per",
+        "used_in",
+    },
+    "event_dependencies.csv": {"event_name", "requires", "reason"},
+    "calendar.csv": {"date", "name", "observed"},
+}
+
 # The values the audit understands in each plan column. Anything else would be checked wrongly, so it stops the run.
-EVENT_VALUES = {"status": {"active", "deprecated", "planned"}}
+STATUSES = {"active", "deprecated", "planned"}
+EVENT_VALUES = {"status": STATUSES}
 FIELD_VALUES = {
-    "location": {"event_params", "items", "ecommerce", "geo", "device", "top_level", "column"},
+    "location": SOURCE_LOCATIONS["bigquery"] | SOURCE_LOCATIONS["duckdb"],
     "type": {"string", "number"},
     "required": {"yes", "no"},
-    "status": {"active", "deprecated", "planned"},
+    "status": STATUSES,
     "measured_per": {"event", "product"},
 }
 
@@ -28,18 +52,16 @@ def plan_dir() -> Path:
     return Path(__file__).parent / load_settings()["plan_dir"]
 
 
-# Where each data source keeps fields: GA4 in BigQuery nests them, a table per event stores each as a column.
-SOURCE_LOCATIONS = {
-    "bigquery": {"event_params", "items", "ecommerce", "geo", "device", "top_level"},
-    "duckdb": {"column"},
-}
+def check_columns(plan: pd.DataFrame, file_name: str) -> None:
+    """Stop with a clear message when a plan file is missing a column the audit reads."""
+    missing = REQUIRED_COLUMNS[file_name] - set(plan.columns)
+    if missing:
+        raise ValueError(f"{file_name} is missing columns: {', '.join(sorted(missing))}.")
 
 
 def check_values(plan: pd.DataFrame, allowed: dict[str, set[str]], file_name: str) -> None:
     """Stop with a clear message when a plan column holds a blank or a value the audit does not understand."""
     for column, values in allowed.items():
-        if column not in plan.columns:
-            continue
         found = set(plan[column].dropna().astype(str))
         unknown = sorted(found - values)
         if unknown or plan[column].isna().any():
@@ -54,8 +76,15 @@ def check_names(plan: pd.DataFrame, columns: list[str], file_name: str) -> None:
             raise ValueError(f"{file_name}: the {column} column has a blank cell. Every row needs a name.")
 
 
+def event_field_names(rows: pd.DataFrame) -> str:
+    """List the rows' fields as event.field, sorted, for an error message."""
+    names = {f"{event}.{field}" for event, field in zip(rows["event_name"], rows["field_name"], strict=True)}
+    return ", ".join(sorted(names))
+
+
 def check_events_plan(plan: pd.DataFrame) -> None:
-    """Check the event plan's names and values, and that each event is listed once."""
+    """Check the event plan's columns, names and values, and that each event is listed once."""
+    check_columns(plan, "events.csv")
     check_names(plan, ["event_name"], "events.csv")
     check_values(plan, EVENT_VALUES, "events.csv")
     repeated = sorted(set(plan.loc[plan["event_name"].duplicated(), "event_name"]))
@@ -64,32 +93,24 @@ def check_events_plan(plan: pd.DataFrame) -> None:
 
 
 def check_field_plan(plan: pd.DataFrame) -> None:
-    """Check the field plan's values, and that each field is listed once per event.
+    """Check the field plan's columns, names and values, and that each field is listed once per event.
 
     The checks name a field by event and field name, so the same name planned in two locations
     (e.g. transaction_id in event_params and in ecommerce) would be mixed together.
     """
+    check_columns(plan, "event_fields.csv")
     check_names(plan, ["event_name", "field_name"], "event_fields.csv")
     check_values(plan, FIELD_VALUES, "event_fields.csv")
     per_product = plan[(plan["measured_per"] == "product") & (plan["location"] != "items")]
     if not per_product.empty:
-        names = sorted(
-            {
-                f"{event}.{field}"
-                for event, field in zip(per_product["event_name"], per_product["field_name"], strict=True)
-            }
-        )
         raise ValueError(
-            f"event_fields.csv measures these fields per product, but only items fields have products: {', '.join(names)}. "
-            "Set measured_per to event."
+            "event_fields.csv measures these fields per product, but only items fields have products: "
+            f"{event_field_names(per_product)}. Set measured_per to event."
         )
     repeated = plan[plan.duplicated(["event_name", "field_name"], keep=False)]
     if not repeated.empty:
-        pairs = sorted(
-            {f"{event}.{field}" for event, field in zip(repeated["event_name"], repeated["field_name"], strict=True)}
-        )
         raise ValueError(
-            f"event_fields.csv lists these fields more than once for the same event: {', '.join(pairs)}. "
+            f"event_fields.csv lists these fields more than once for the same event: {event_field_names(repeated)}. "
             "Keep one row per event and field."
         )
 

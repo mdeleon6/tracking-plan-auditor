@@ -123,8 +123,10 @@ def co_missing_sql(event: str, fields: list[tuple[str, str, str]]) -> str:
             f"COUNTIF({rows} AND {a}) AS missing_a, COUNTIF({rows} AND {b}) AS missing_b, "
             f"COUNTIF({rows} AND {a} AND {b}) AS missing_both, COUNTIF({rows}) AS total FROM flags"
         )
+    # Read the items column only when a pair needs it: it is the largest column, and BigQuery bills by bytes read.
+    has_products = ", ARRAY_LENGTH(items) > 0 AS has_products" if on_items else ""
     return (
-        f"WITH flags AS (SELECT {flags}, ARRAY_LENGTH(items) > 0 AS has_products FROM `{{table}}` "
+        f"WITH flags AS (SELECT {flags}{has_products} FROM `{{table}}` "
         f"WHERE _TABLE_SUFFIX BETWEEN '{{start_date}}' AND '{{end_date}}' AND event_name = '{event}')\n"
         + "\nUNION ALL\n".join(blocks)
     )

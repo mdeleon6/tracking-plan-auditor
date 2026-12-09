@@ -13,14 +13,6 @@ def check_has_data(daily: pd.DataFrame, start_date: str, end_date: str) -> None:
         )
 
 
-def compare_events(planned: set[str], observed: set[str]) -> dict[str, set[str]]:
-    """Compare planned and observed events and return a dictionary with the differences."""
-    return {
-        "missing_in_data": planned - observed,
-        "not_in_plan": observed - planned,
-    }
-
-
 def find_deprecated_events(deprecated: set[str], observed: set[str]) -> set[str]:
     """Return deprecated events that are still appearing in the data."""
     return deprecated.intersection(observed)
@@ -118,6 +110,10 @@ def find_coverage_shifts(
     return shifts[shifts["chance"] < alpha / max(tests, 1)]
 
 
+# The columns of the co-missing counts, which every data source returns, even when it has no pairs to count.
+CO_MISSING_COLUMNS = ["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both", "total"]
+
+
 def find_linked_gaps(co_missing: pd.DataFrame, alpha: float = 0.05) -> pd.DataFrame:
     """Return field pairs missing together far more often than chance, after a Bonferroni correction.
 
@@ -136,9 +132,6 @@ def find_linked_gaps(co_missing: pd.DataFrame, alpha: float = 0.05) -> pd.DataFr
 def find_type_mismatches(counts: pd.DataFrame, plan: pd.DataFrame) -> pd.DataFrame:
     """Return days when a field arrived with a different type than the plan sets, from the value type table."""
     merged = counts.merge(plan[["event_name", "field_name", "type"]], on=["event_name", "field_name"])
-    unknown = sorted(set(merged["type"]) - {"string", "number"})
-    if unknown:
-        raise ValueError(f"Unknown field type in the tracking plan: {', '.join(unknown)}. Use string or number.")
     merged["wrong_type"] = merged["number_values"].where(merged["type"] == "string", merged["text_values"])
     merged["empty_values"] = merged["total"] - merged["text_values"] - merged["number_values"]
     mismatches = merged[merged["wrong_type"] > 0]
@@ -154,13 +147,15 @@ def find_repeated_item_counts(counts: pd.DataFrame, min_share: float = 0.5) -> p
     return repeated.sort_values(["event_name", "items_in_event"]).reset_index(drop=True)
 
 
-def find_dependency_breaks(daily: pd.DataFrame, dependencies: pd.DataFrame, alpha: float = 0.05) -> pd.DataFrame:
+def find_dependency_breaks(daily: pd.DataFrame, dependencies: pd.DataFrame | None, alpha: float = 0.05) -> pd.DataFrame:
     """Return the days an event fired more often than the event it requires, by more than chance allows.
 
     Each day is tested against the pair's split over the whole period, capped at even, so a pair that is
     broken every day is still flagged, and an event that rarely fires is not flagged for one stray record.
-    The test is corrected for the number of days and pairs checked.
+    The test is corrected for the number of days and pairs checked. A plan with no dependencies has none to break.
     """
+    if dependencies is None:
+        return pd.DataFrame(columns=["event_date", "event_name", "requires", "reason", "event_count", "required_count"])
     counts = daily[["event_date", "event_name", "event_count"]].astype({"event_count": int})
     rows = dependencies.merge(counts[["event_date"]].drop_duplicates(), how="cross")
     rows = rows.merge(counts, on=["event_date", "event_name"], how="left")

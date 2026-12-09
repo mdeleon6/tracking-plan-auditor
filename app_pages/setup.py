@@ -5,30 +5,14 @@ from datetime import date, datetime
 import pandas as pd
 import streamlit as st
 
-from plan import check_events_plan, check_field_plan, check_locations, plan_dir
+from plan import check_columns, check_events_plan, check_field_plan, check_locations, plan_dir
 from run_checks import DEMO
 from settings import MIN_FRACTION, SETTINGS_PATH, load_settings, settings_text
 
-REQUIRED_COLUMNS = {
-    "events.csv": {"event_name", "status", "severity_if_missing", "used_in"},
-    "event_fields.csv": {
-        "event_name",
-        "field_name",
-        "location",
-        "type",
-        "required",
-        "status",
-        "measured_per",
-        "used_in",
-    },
-    "event_dependencies.csv": {"event_name", "requires", "reason"},
-    "calendar.csv": {"date", "name", "observed"},
-}
 
-
-# Checks on the values in the plan files, run on upload so a file the audit can't use is never saved.
+# Checks on each plan file, run on upload so a file the audit can't use is never saved.
 def check_uploaded_fields(uploaded: pd.DataFrame) -> None:
-    """Check an uploaded field plan's values, and that its locations fit the data source in settings.toml."""
+    """Check an uploaded field plan, and that its locations fit the data source in settings.toml."""
     check_field_plan(uploaded)
     check_locations(uploaded, load_settings()["source"])
 
@@ -175,13 +159,13 @@ for tab, file_name in zip(st.tabs(list(plan_files)), plan_files.values(), strict
         upload = None if DEMO else st.file_uploader(f"Replace {file_name}", type="csv", key=f"upload_{file_name}")
         if upload is not None:
             uploaded = pd.read_csv(upload)
-            missing = REQUIRED_COLUMNS[file_name] - set(uploaded.columns)
-            problem = f"This file is missing columns: {', '.join(sorted(missing))}" if missing else None
-            if problem is None and file_name in VALUE_CHECKS:
-                try:
+            problem = None
+            try:
+                check_columns(uploaded, file_name)
+                if file_name in VALUE_CHECKS:
                     VALUE_CHECKS[file_name](uploaded)
-                except ValueError as error:
-                    problem = str(error)
+            except ValueError as error:
+                problem = str(error)
             if problem:
                 st.error(problem, icon=":material/error:")
             elif st.button(f"Use the uploaded {file_name}", type="primary", key=f"use_{file_name}"):
