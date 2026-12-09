@@ -20,6 +20,7 @@ from checks import (
     split_low_days,
 )
 from describe import (
+    describe_coverage_dips,
     describe_coverage_drops,
     describe_coverage_shifts,
     describe_dependency_breaks,
@@ -342,13 +343,14 @@ def test_field_gaps_uses_the_plans_measurement():
 
 def test_daily_field_coverage():
     counts = pd.DataFrame({
-        "event_date": ["20210126", "20210125", "20210125"],
-        "field_name": ["shipping_tier", "shipping_tier", "value"],
-        "present": [1, 2, 0],
-        "total": [2, 2, 2],
+        "event_date": ["20210126", "20210125", "20210125", "20210125"],
+        "event_name": ["purchase", "purchase", "purchase", "add_to_cart"],
+        "field_name": ["shipping_tier", "shipping_tier", "value", "shipping_tier"],
+        "present": [1, 2, 0, 0],
+        "total": [2, 2, 2, 5],
     })
 
-    daily = daily_field_coverage(counts, "shipping_tier")
+    daily = daily_field_coverage(counts, "purchase", "shipping_tier")
 
     assert list(daily["coverage"]) == [1.0, 0.5]
 
@@ -356,13 +358,14 @@ def test_daily_field_coverage():
 def test_coverage_drops_skip_days_below_minimum():
     counts = pd.DataFrame({
         "event_date": ["20210101", "20210102", "20210103", "20210104"],
+        "event_name": ["e"] * 4,
         "field_name": ["x"] * 4,
         "present": [4, 4, 4, 0],
         "total": [4, 4, 4, 1],
     })
 
-    assert len(find_coverage_drops(counts, ["x"])) == 1
-    assert len(find_coverage_drops(counts, ["x"], min_records=2)) == 0
+    assert len(find_coverage_drops(counts, [("e", "x")])) == 1
+    assert len(find_coverage_drops(counts, [("e", "x")], min_records=2)) == 0
 
 
 def test_describes_coverage_drops_as_stretches():
@@ -384,12 +387,13 @@ def test_coverage_drops_ignore_dips_likely_by_chance_on_small_days():
     normal_days = [f"202101{day:02d}" for day in range(1, 21)]
     counts = pd.DataFrame({
         "event_date": normal_days + ["20210121", "20210122"],
+        "event_name": ["e"] * 22,
         "field_name": ["x"] * 22,
         "present": [90] * 20 + [7, 700],
         "total": [100] * 20 + [10, 1000],
     })
 
-    drops = find_coverage_drops(counts, ["x"])
+    drops = find_coverage_drops(counts, [("e", "x")])
 
     assert list(drops["event_date"]) == ["20210122"]
 
@@ -505,12 +509,13 @@ def test_describes_repeated_item_counts():
 def test_coverage_shifts_flag_the_start_of_a_lasting_drop():
     counts = pd.DataFrame({
         "event_date": ["20201201", "20201202", "20201203", "20201204", "20201205"],
+        "event_name": ["add_to_cart"] * 5,
         "field_name": ["quantity"] * 5,
         "present": [95, 95, 60, 60, 60],
         "total": [100, 100, 100, 100, 100],
     })
 
-    shifts = find_coverage_shifts(counts, ["quantity"], window=2)
+    shifts = find_coverage_shifts(counts, [("add_to_cart", "quantity")], window=2)
 
     assert list(shifts["event_date"]) == ["20201203", "20201204"]
 
@@ -616,13 +621,73 @@ def test_linked_gaps_keep_only_pairs_missing_together_more_than_chance():
         "missing_both": [179, 21],
     })
 
-    linked = find_linked_gaps(co_missing, total=3756)
+    linked = find_linked_gaps(co_missing, totals={"purchase": 3756})
 
     assert list(linked["field_b"]) == ["currency"]
 
 
 def test_coverage_checks_return_empty_tables_when_no_fields_are_planned():
-    counts = pd.DataFrame(columns=["event_date", "field_name", "present", "total"])
+    counts = pd.DataFrame(columns=["event_date", "event_name", "field_name", "present", "total"])
 
     assert find_coverage_drops(counts, []).empty
     assert find_coverage_shifts(counts, []).empty
+
+
+def test_coverage_checks_keep_the_same_field_on_different_events_apart():
+    days = [f"202101{day:02d}" for day in range(1, 11)]
+    counts = pd.DataFrame({
+        "event_date": days * 2,
+        "event_name": ["purchase"] * 10 + ["add_to_cart"] * 10,
+        "field_name": ["currency"] * 20,
+        "present": [100] * 9 + [10] + [100] * 10,
+        "total": [100] * 20,
+    })
+
+    drops = find_coverage_drops(counts, [("purchase", "currency"), ("add_to_cart", "currency")])
+
+    assert list(zip(drops["event_name"], drops["event_date"])) == [("purchase", "20210110")]
+
+
+def test_linked_gaps_use_each_events_own_total():
+    co_missing = pd.DataFrame({
+        "event_name": ["purchase", "add_to_cart"],
+        "field_a": ["value", "value"],
+        "field_b": ["currency", "currency"],
+        "missing_a": [50, 50],
+        "missing_b": [50, 50],
+        "missing_both": [50, 50],
+    })
+
+    linked = find_linked_gaps(co_missing, totals={"purchase": 100, "add_to_cart": 10000})
+
+    assert dict(zip(linked["event_name"], linked["expected"])) == {"purchase": 25.0, "add_to_cart": 0.25}
+
+
+def test_coverage_dips_describe_fields_that_pass_overall_but_dropped_on_some_days():
+    gaps = pd.DataFrame({"event_name": ["purchase"], "field_name": ["transaction_id"]})
+    drops = pd.DataFrame({
+        "event_date": ["20210110", "20210110"],
+        "event_name": ["purchase", "add_to_cart"],
+        "field_name": ["transaction_id", "currency"],
+        "present": [10, 20],
+        "total": [100, 100],
+        "typical": [0.99, 0.98],
+    })
+    shifts = pd.DataFrame(columns=["event_date", "event_name", "field_name", "present", "total", "coverage", "before", "after"])
+    co_missing = pd.DataFrame(columns=["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both", "expected"])
+
+    problems = describe_coverage_dips(gaps, {("add_to_cart", "currency"): "revenue by currency"}, co_missing, drops, shifts, "Jan 1, 2021 to Jan 31, 2021", max_drop=0.15)
+
+    assert len(problems) == 1
+    assert "Event: add_to_cart" in problems[0]
+    assert "- currency (used in: revenue by currency)" in problems[0]
+    assert "more than 15 percentage points below" in problems[0]
+    assert "transaction_id" not in problems[0]
+
+
+def test_coverage_dips_are_empty_when_every_drop_has_a_field_gap():
+    gaps = pd.DataFrame({"event_name": ["purchase"], "field_name": ["value"]})
+    drops = pd.DataFrame({"event_date": ["20210110"], "event_name": ["purchase"], "field_name": ["value"], "present": [1], "total": [10], "typical": [0.99]})
+    shifts = pd.DataFrame(columns=["event_date", "event_name", "field_name"])
+
+    assert describe_coverage_dips(gaps, {}, pd.DataFrame(), drops, shifts, "Jan 2021") == []

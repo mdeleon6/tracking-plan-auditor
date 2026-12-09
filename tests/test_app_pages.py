@@ -41,3 +41,17 @@ def test_setup_page_explains_a_bad_threshold(tmp_path, monkeypatch):
 
     assert not page.exception
     assert "alpha in settings.toml" in page.error[0].value
+
+
+def test_every_ticket_group_has_a_label_and_a_draft_prefix():
+    from ai_tickets import PREFIXES, describe_all
+
+    groups = set(describe_all(pickle.loads(SNAPSHOT.read_bytes())))
+    tickets = AppTest.from_file(str(ROOT / "app_pages" / "tickets.py"), default_timeout=60)
+    tickets.session_state["results"] = pickle.loads(SNAPSHOT.read_bytes())
+
+    assert groups == set(PREFIXES)
+    assert not tickets.run().exception
+    options = tickets.segmented_control[0].options
+    assert len(options) == len(groups)
+    assert "Coverage dips" in options

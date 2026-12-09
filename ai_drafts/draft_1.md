@@ -4,56 +4,54 @@
 **Found by:** · **Date found:** · **Severity:** Medium
 
 ## Description
-The `add_to_cart` event is expected to send a `quantity` field on the product being added to the cart. From Nov 1, 2020 to Jan 31, 2021, 36.4% of `add_to_cart` events arrived without it.
+The `quantity` field is missing from 36.4% of `add_to_cart` events between Nov 1, 2020 and Jan 31, 2021. Coverage for the period is 63.6%. The required threshold is 0.99, so coverage falls short by 35.4 percentage points.
 
-The check counts an event as covered if at least one of its products has `quantity`. That is because the tracking plan expects the field on one product per event: the product actually added. Overall coverage was 63.6%. The required level is 0.99, so coverage is 35.4 percentage points short.
+`quantity` is sent on the products (`items`) in each event. The tracking plan expects it on one product per event, the product actually added. An event counts as covered if at least one of its products has `quantity`.
 
-Coverage dropped sharply on Dec 9, 2020 and was still lower on each of the next days checked. The check results do not show whether it ever recovered. A second, separate low day was flagged on Jan 24, 2021.
-
-The check results do not say why `quantity` is missing.
+Coverage dropped sharply on Dec 9, 2020 and kept falling through Dec 12, 2020. The check results suggest the lower level may have continued after that, but they do not give daily coverage after Dec 13, 2020. Three other days (Dec 25, 2020, Dec 29, 2020 and Jan 24, 2021) had coverage well below the field's typical daily coverage. Coverage was already below the threshold before the drop: the 7 days before Dec 9, 2020 had 87.9% coverage combined.
 
 ## Evidence (Nov 1, 2020 – Jan 31, 2021)
-- **Whole period:** coverage of `quantity` was 63.6%, so 36.4% of events were missing it. The threshold is 0.99, and the gap to threshold is 35.4 percentage points.
-- **Missing totals:** the check results do not give the total number of `add_to_cart` events or the number missing `quantity` for the whole period.
-- **How days were flagged:** a day was flagged when its coverage was more than 10 percentage points below the previous 7 days with data combined, and the drop was too large to be chance at that day's volume. The test was a binomial test, corrected for the number of days checked.
-- **What a flagged day can mean:** the check notes that a flagged day can mark where a lasting change starts. Once the lower level becomes normal, later days are no longer flagged.
-- **Before Dec 9, 2020:** the previous 7 days combined had 87.9% coverage. This is already below the 0.99 threshold.
-- **Daily coverage is not available:** the check results do not include daily coverage for Nov 1 – Dec 8, 2020, so it is unknown when coverage first fell below 0.99.
-- **Flagged days, Dec 9 – Dec 12, 2020:**
+- **Whole period:** 63.6% of `add_to_cart` events have `quantity` and 36.4% are missing it. The threshold is 0.99, with a gap of 35.4 percentage points. The check results do not give the total number of events for the period.
 
-| Day | Events with `quantity` | Coverage | Previous 7 days combined | Next day with data |
-|---|---|---|---|---|
-| Dec 9, 2020 | 1018 of 1787 | 57.0% | 87.9% | 57.3% |
-| Dec 10, 2020 | 997 of 1739 | 57.3% | 81.8% | 50.7% |
-| Dec 11, 2020 | 1082 of 2135 | 50.7% | 76.6% | 56.3% |
-| Dec 12, 2020 | 777 of 1381 | 56.3% | 69.6% | 58.5% |
+- **Days far below typical daily coverage:** The typical daily coverage for `quantity` is 53.3%. Each day below was more than 10 percentage points under that level, and the drop was too large to be chance at that day's volume. This was checked with a binomial test, corrected for the number of days and fields checked. Together, these three days have 883 records missing `quantity`.
+  - Dec 25, 2020: 199 of 462 events had `quantity` (43.1%)
+  - Dec 29, 2020: 222 of 556 events had `quantity` (39.9%)
+  - Jan 24, 2021: 187 of 473 events had `quantity` (39.5%)
 
-- **Dec 9 – Dec 12 did not recover:** on each of these days, the next day with data was still more than 10 points below the previous 7 days combined.
-- **After Dec 12:** no later December days were flagged. The check results do not show whether coverage recovered or whether the lower level simply became the new normal.
-- **Jan 24, 2021:** 187 of 473 events had `quantity` (39.5%). The previous 7 days combined had 53.3%. The next day with data had 51.5%, which is back within 10 points of the previous 7 days combined.
-- **Jan 24 compared with December:** the 53.3% for the 7 days before Jan 24 is still far below the 0.99 threshold. It is also below the 87.9% seen before Dec 9.
-- **Holidays:** no holiday is named for any of these dates in the check results.
+- **Days far below the previous 7 days:** Each day below was more than 10 percentage points under the previous 7 days with data combined, and the drop was too large to be chance at that day's volume. This was checked with a binomial test, corrected for the number of days checked.
+  - Dec 9, 2020: 1018 of 1787 had `quantity` (57.0%). Previous 7 days combined: 87.9%. Next day with data: 57.3%, still more than 10 points below.
+  - Dec 10, 2020: 997 of 1739 (57.3%). Previous 7 days combined: 81.8%. Next day with data: 50.7%, still more than 10 points below.
+  - Dec 11, 2020: 1082 of 2135 (50.7%). Previous 7 days combined: 76.6%. Next day with data: 56.3%, still more than 10 points below.
+  - Dec 12, 2020: 777 of 1381 (56.3%). Previous 7 days combined: 69.6%. Next day with data: 58.5%, still more than 10 points below.
+  - Jan 24, 2021: 187 of 473 (39.5%). Previous 7 days combined: 53.3%. Next day with data: 51.5%, back within 10 points.
+
+- **How to read these flags:** A flagged day can mark the start of a lasting change. Once the lower level becomes normal, later days are no longer flagged. The run of flags from Dec 9 to Dec 12, 2020 fits this pattern. The "previous 7 days" figure falls each day as more low days enter it.
+
+- **Jan 24, 2021** was flagged by both checks. Coverage was back within 10 points of the previous 7 days on the next day with data.
+
+- **Missing from the check results:**
+  - Daily coverage for Nov 1 – Dec 8, 2020 and for Dec 13, 2020 – Jan 31, 2021.
+  - How "typical daily coverage" is calculated. It is 53.3%, which differs from the whole-period coverage of 63.6%.
+  - Whether events missing `quantity` still contain products.
 
 ## Impact
-According to the tracking plan, `quantity` is used for **units added to cart**. Any total of units added to cart for this period will be too low, because about a third of events have no quantity to count.
+According to the tracking plan, `quantity` is used for **units added to cart**. Any count of units added to cart for this period will be incomplete. Any comparison of units added to cart before and after Dec 9, 2020 may be misleading, because coverage dropped from that date.
 
-Trends will also be misleading. Because of the drop starting Dec 9, 2020, units added to cart may appear to fall from that date even if cart activity did not change. The check results only show which fields were received. They do not show whether the underlying activity changed.
+This ticket is **Medium** rather than High because units added to cart is a secondary total. The check results do not list any key business number, such as revenue, orders, units sold or conversion rates, that depends on `quantity` on `add_to_cart`. If any of those numbers use this field, the severity should be reviewed.
 
-**Why this is Medium:** units added to cart is a secondary total. The check results list no key business number, such as revenue, orders, units sold or conversion rates, that depends on `quantity` on `add_to_cart`. Counts of `add_to_cart` events themselves do not depend on this field.
-
-This rating assumes units added to cart does not feed a key business number. If it does, the severity should be raised to High.
+The check results do not show why coverage dropped. A change to `add_to_cart` tracking around Dec 9, 2020 is one possible explanation, but it is unconfirmed. The check results also do not show whether Dec 25, 2020, Dec 29, 2020 and Jan 24, 2021 share a cause with the December drop or with each other.
 
 ## Suggested next steps
-- **Find what changed around Dec 9, 2020.** Check for releases or tracking changes to `add_to_cart` or its `items` data around that date. It is unconfirmed whether a change caused the drop.
-- **Get daily coverage for the full period.** Pull daily `quantity` coverage for all of Nov 1, 2020 – Jan 31, 2021, with event counts. This would show:
-  - when coverage first fell below 0.99
-  - whether it recovered after Dec 12, 2020
-  - the total number of affected events, which the check results do not give
-- **Look at Jan 24, 2021 separately.** Check whether it has its own explanation. Coverage on the next day with data was back within 10 points of the previous 7 days, so it may not be connected to the December drop. This is unconfirmed.
-- **Look for a pattern in the affected events.** Check whether events missing `quantity` share anything, such as platform, app version, page or product type.
-- **Confirm how units added to cart is used.** Check whether it feeds any key business number, such as units sold, and adjust the severity if it does.
+- Confirm whether any change was made to how `add_to_cart` or its `items` are sent on or just before Dec 9, 2020.
+- Pull daily `quantity` coverage for the full period:
+  - to see the level before Dec 9, 2020, given that the 7 days before were 87.9% combined;
+  - to see whether coverage recovered at any point after Dec 12, 2020.
+- Look at events missing `quantity` on Dec 25, 2020, Dec 29, 2020 and Jan 24, 2021, and check whether they have anything in common.
+- Check whether events missing `quantity` still have products in `items`, or have no products at all.
+- Find out how current reports of units added to cart handle events with no `quantity`, for example whether they are skipped or counted some other way.
+- Confirm with the tracking plan owner which reports use `quantity` on `add_to_cart`, and whether any key business number depends on it.
 
 ## Acceptance criteria
-- At least 0.99 of `add_to_cart` events have `quantity` on the product added, every day.
-- The daily coverage check flags no days for `quantity` on `add_to_cart`.
-- Reports of units added to cart that cover Nov 1, 2020 – Jan 31, 2021 are labelled as incomplete, or exclude the affected days. The affected days should be confirmed once daily coverage for the full period is available.
+- `quantity` coverage on `add_to_cart` events is at or above the 0.99 threshold.
+- The coverage checks flag no days for `quantity` on `add_to_cart`.
+- Any report of units added to cart for Nov 1, 2020 to Jan 31, 2021 notes that `quantity` is incomplete, especially from Dec 9, 2020 on.

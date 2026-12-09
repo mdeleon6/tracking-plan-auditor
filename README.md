@@ -20,7 +20,7 @@ A feature can look like it failed, or a campaign can look like it worked, when t
 
 **Found by the automated checks, beyond the manual audit**
 - Dec 30, 2020: `transaction_id` and `purchase_revenue` on only 22 of 37 purchases, `shipping_tier` on 20
-- Jan 24, 2021: add_to_cart `quantity` on only 39.5% of events for one day
+- Jan 24, 2021: add_to_cart `quantity` on only 39.5% of events for one day, plus Dec 25 (43.1%) and Dec 29, 2020 (39.9%), against a usual 53.3%
 - `purchase_revenue` missing on the same 450 purchases as `transaction_id`
 - Nov 1–12, 2020: purchase `transaction_id` arrived as a number instead of text on 456 purchases, switching over on Nov 11–12
 - `refund`, `view_cart`, `add_to_wishlist` and `remove_from_cart` never arrive, though the plan lists them as active
@@ -42,9 +42,9 @@ Full write-ups: [`view_item_list`](findings/001-view-item-list.md), [`purchase`]
 - Checks that required `event_params`, `items` and `ecommerce` fields, plus country, device and platform, are present on at least 99% of their events or products. The plan sets how each field is measured, so a field expected on one product per event (e.g. add_to_cart `quantity`) is checked per event. A required field that never appears is reported as never seen, not 0%, since a typo or renamed field in the plan looks the same as a field that is never sent
 - Finds the days an event stopped arriving entirely
 - Flags days far below an event's typical count for that weekday. Typical counts ignore days with no data, and some false alarms are expected around holidays
-- Finds days when a required purchase field's coverage fell well below its normal level, grouped into stretches (e.g. transaction_id on 50 of 282 purchases on Jan 26–31). Found Dec 30, 2020, which the manual audit missed
+- Finds days when a required field's coverage fell well below its normal level, on every event in the plan, grouped into stretches (e.g. transaction_id on 50 of 282 purchases on Jan 26–31). Found Dec 30, 2020, which the manual audit missed
 - Finds lasting drops by comparing each day with the previous 7 days combined, and says whether the next day recovered (e.g. add_to_cart `quantity` fell from 87.9% to 57.0% on Dec 9, 2020 and stayed low; Jan 24, 2021 was a one-day dip)
-- Counts purchases missing two required fields together, and flags a pair only when they go missing together far more often than chance (e.g. the same 450 purchases lack transaction_id, value, tax, payment_type and purchase_revenue, where about 36 would be expected if they went missing independently)
+- Counts each event's records missing two of its required fields together, and flags a pair only when they go missing together far more often than chance (e.g. the same 450 purchases lack transaction_id, value, tax, payment_type and purchase_revenue, where about 36 would be expected if they went missing independently)
 - Checks that each field arrives as the type the plan sets, text or number, and lists the days when it didn't, including days when both types arrived (e.g. purchase `transaction_id` arrived as a number on 456 of 537 purchases on Nov 1–12, 2020, with both types on Nov 11–12)
 - Checks event dependencies from the plan (e.g. select_item can't outnumber view_item_list), using GA4 funnel defaults the analyst can edit. Each day is compared with how the two events split over the whole period, so one stray record of a rare event isn't flagged. Works for web and apps alike
 - Flags events where at least half of the records with products (`repeated_count_share`) carry the same product count above 1 (e.g. 90.7% of add_to_cart records carry exactly 12, and none carry more). Single-product records are ignored, since one item is normal
@@ -52,11 +52,11 @@ Full write-ups: [`view_item_list`](findings/001-view-item-list.md), [`purchase`]
 - Every threshold (e.g. 99% coverage, a 10-point drop, the 7-day window, the chance level) is set in `settings.toml` or on the Setup page. Each run saves the settings it used, so tickets describe the rules that run applied, even if the settings change later
 
 **AI tickets**
-- Turns every check's results into problem descriptions and drafts a ticket for each with Claude. Claude must label any possible cause as unconfirmed and cannot calculate numbers. Days when many events drop together become one ticket
+- Turns every check's results into problem descriptions and drafts a ticket for each with Claude. Claude must label any possible cause as unconfirmed and cannot calculate numbers. Days when many events drop together become one ticket. Required fields that pass the overall coverage check but dropped on some days get their own Coverage dips tickets, so a short outage on a well-covered field isn't hidden
 - Flags any number in a draft that isn't in the check results (ignoring thousands separators), and checks that each draft's severity is High, Medium or Low. Examples:
   - An [earlier draft](https://github.com/mdeleon6/tracking-plan-auditor/blob/703d879/ai_drafts/draft_1.md) rounded 88.1% and 88.2% to "about 88%", and the check flagged it.
-  - The [current draft](ai_drafts/draft_1.md) says daily coverage isn't available for "Nov 1 – Dec 8", working out Dec 8 as the day before the first flagged day. The date is right, but it isn't in the results, so it's flagged for a person to confirm. It's shown in the live demo under Tickets, Field gaps, problem 1.
-  - The check can't tell if a number is used in the wrong place, so a person reviews every draft
+  - The [current draft](ai_drafts/draft_1.md) says daily coverage isn't available for "Nov 1 – Dec 8", working out Dec 8 and Dec 13 as the days either side of the flagged Dec 9–12 run. The dates are right, but they aren't in the results, so they're flagged for a person to confirm. It's shown in the live demo under Tickets, Field gaps, problem 1.
+  - The check can't tell if a number is used in the wrong place or a statement is slightly off, so a person reviews every draft. For example, the same draft says daily coverage isn't available for "Dec 13, 2020 – Jan 31, 2021", but the results do include 3 days in that range (Dec 25, Dec 29 and Jan 24). The check flags Dec 13 only because that date isn't in the results; it can't tell that the statement itself is wrong, so only a reader catches it
 - Takes the severity of missing-day and never-received tickets from the tracking plan, where the plan owner rates how serious it is if that event stops arriving. If Claude disagrees, it keeps the plan's rating and adds a next step asking the owner to review it
 - Tells Claude what each event and field feeds (from `used_in` columns in the plan, e.g. checkout conversion rate by country, or revenue by product), so it judges severity from facts instead of guessing
 - Labels flagged days from a holiday calendar in the plan, including where each holiday is observed, since the store sells internationally. Claude treats holidays as context, not a cause
@@ -65,7 +65,6 @@ Full write-ups: [`view_item_list`](findings/001-view-item-list.md), [`purchase`]
 - A Streamlit app with three pages. Setup edits the table, dates, billing project and check thresholds, and replaces tracking plan files after checking each has the columns the audit reads. Results shows every check in tabs. Tickets drafts one ticket at a time with Claude, shows the severity and unsupported-number checks above each draft, and downloads it as Markdown. Each draft is a paid API call, so nothing is drafted until you ask. The live demo shows a saved run and saved drafts, so it needs no BigQuery login or API key
 
 **Planned**
-- Run the daily and co-missing checks on every event from the plan, not only purchase and add_to_cart (their SQL is already built from the plan)
 - A step-by-step guide for running the audit on your own GA4 export and tracking plan
 
 ## How well it works
