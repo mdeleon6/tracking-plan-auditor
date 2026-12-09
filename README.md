@@ -109,6 +109,7 @@ and run `streamlit run streamlit_app.py` for the app, or `python run_checks.py` 
 - `.streamlit/config.toml`: the app's theme
 - `planted_bugs.py`: tests the low-volume check against bugs planted on purpose
 - `tests/`: pytest tests, including the full audit on the sample shop. Run with `python -m pytest`
+- `pyproject.toml`: the lint rules. Install the dev tools with `pip install -r requirements-dev.txt`, then run `ruff check .` and `ruff format .`
 
 ## Tech
 SQL (BigQuery, DuckDB), GA4, Python (pandas, SciPy), pytest, Claude API, Streamlit
