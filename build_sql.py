@@ -11,17 +11,56 @@ def item_present(field: str, field_type: str) -> str:
     return condition
 
 
+# The geo and device columns in the GA4 BigQuery export. A plan field must name one of these.
+GA4_COLUMNS = {
+    "geo": {"city", "continent", "country", "metro", "region", "sub_continent"},
+    "device": {
+        "advertising_id",
+        "browser",
+        "browser_version",
+        "category",
+        "is_limited_ad_tracking",
+        "language",
+        "mobile_brand_name",
+        "mobile_marketing_name",
+        "mobile_model_name",
+        "mobile_os_hardware_model",
+        "operating_system",
+        "operating_system_version",
+        "time_zone_offset_seconds",
+        "vendor_id",
+        "web_info.browser",
+        "web_info.browser_version",
+        "web_info.hostname",
+    },
+}
+
+
 def ga4_column(location: str, field: str) -> str:
     """Return the GA4 export column for a plan field outside event_params and items.
 
     geo and device fields may be named with their location in front, as in the GA4 interface:
-    device_category is the column device.category. top_level fields are columns of the event row itself.
+    device_category is the column device.category, and device_web_info_browser is device.web_info.browser.
+    top_level fields are columns of the event row itself.
     """
     if location == "top_level":
         return field
-    if location in ("geo", "device"):
-        return f"{location}.{field.removeprefix(location + '_')}"
+    if location in GA4_COLUMNS:
+        name = field.removeprefix(location + "_")
+        if name.startswith("web_info_"):
+            name = "web_info." + name.removeprefix("web_info_")
+        return f"{location}.{name}"
     return f"{location}.{field}"
+
+
+def unknown_ga4_fields(rows: list[tuple[str, str]]) -> list[str]:
+    """Return the geo and device fields, given as (location, field), that match no GA4 export column."""
+    return [
+        f"{location}.{field}"
+        for location, field in rows
+        if location in GA4_COLUMNS
+        and ga4_column(location, field).removeprefix(location + ".") not in GA4_COLUMNS[location]
+    ]
 
 
 def field_present(location: str, field: str, field_type: str = "") -> str:
@@ -73,7 +112,7 @@ def co_missing_sql(event: str, fields: list[tuple[str, str, str]]) -> str:
     matching the coverage checks, which measure items fields on those records.
     """
     flags = ", ".join(
-        f"NOT {field_present(location, field, field_type)} AS {field}" for location, field, field_type in fields
+        f"NOT ({field_present(location, field, field_type)}) AS {field}" for location, field, field_type in fields
     )
     on_items = {field for location, field, _ in fields if location == "items"}
     blocks = []

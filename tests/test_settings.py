@@ -1,5 +1,7 @@
 import tomllib
 
+import pytest
+
 import plan
 import settings
 
@@ -62,3 +64,10 @@ def test_changed_thresholds_save_and_read_back_rounded():
 
     assert loaded["alpha"] == 0.3
     assert loaded["shift_window_days"] == 14
+
+
+def test_unknown_source_stops_with_a_clear_message():
+    values = settings.DEFAULTS | {"source": "DuckDB"}
+
+    with pytest.raises(ValueError, match="bigquery or duckdb"):
+        settings.check_thresholds(values)

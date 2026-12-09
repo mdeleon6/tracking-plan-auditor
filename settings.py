@@ -84,8 +84,13 @@ def run_settings(results: dict) -> dict:
     return load_settings() | {key: DEFAULTS[key] for key in THRESHOLD_SETTINGS}
 
 
+SOURCES = ("bigquery", "duckdb")
+
+
 def check_thresholds(values: dict) -> None:
-    """Stop with a clear message when a threshold in settings.toml is the wrong type or out of range."""
+    """Stop with a clear message when the source or a threshold in settings.toml is not one the audit understands."""
+    if values["source"] not in SOURCES:
+        raise ValueError(f"source in settings.toml must be {' or '.join(SOURCES)}, not {values['source']!r}.")
     for key in FRACTION_SETTINGS:
         value = values[key]
         if isinstance(value, bool) or not isinstance(value, int | float) or not MIN_FRACTION <= value <= 1:

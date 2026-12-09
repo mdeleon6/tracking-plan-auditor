@@ -5,7 +5,7 @@ from datetime import date, datetime
 import pandas as pd
 import streamlit as st
 
-from plan import check_events_plan, check_field_plan, plan_dir
+from plan import check_events_plan, check_field_plan, check_locations, plan_dir
 from run_checks import DEMO
 from settings import MIN_FRACTION, SETTINGS_PATH, load_settings, settings_text
 
@@ -27,7 +27,13 @@ REQUIRED_COLUMNS = {
 
 
 # Checks on the values in the plan files, run on upload so a file the audit can't use is never saved.
-VALUE_CHECKS = {"events.csv": check_events_plan, "event_fields.csv": check_field_plan}
+def check_uploaded_fields(uploaded: pd.DataFrame) -> None:
+    """Check an uploaded field plan's values, and that its locations fit the data source in settings.toml."""
+    check_field_plan(uploaded)
+    check_locations(uploaded, load_settings()["source"])
+
+
+VALUE_CHECKS = {"events.csv": check_events_plan, "event_fields.csv": check_uploaded_fields}
 
 
 def to_date(text: str) -> date:

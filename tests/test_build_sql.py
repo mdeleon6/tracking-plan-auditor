@@ -4,6 +4,7 @@ from build_sql import (
     field_coverage_sql,
     field_present,
     item_present,
+    unknown_ga4_fields,
     value_type_sql,
 )
 
@@ -61,7 +62,7 @@ def test_co_missing_sql_counts_each_pair_once():
         ],
     )
     assert sql.count("UNION ALL") == 2
-    assert "NOT ecommerce.purchase_revenue IS NOT NULL AS purchase_revenue" in sql
+    assert "NOT (ecommerce.purchase_revenue IS NOT NULL) AS purchase_revenue" in sql
     assert "COUNTIF(TRUE AND transaction_id AND tax) AS missing_both, COUNTIF(TRUE) AS total" in sql
 
 
@@ -96,3 +97,21 @@ def test_field_coverage_sql_measures_any_planned_ecommerce_field():
 
     assert "COUNTIF(ecommerce.transaction_id IS NOT NULL AND ecommerce.transaction_id != '(not set)')" in sql
     assert "AND event_name = 'purchase' GROUP BY event_name" in sql
+
+
+def test_co_missing_sql_negates_the_whole_condition_for_text_fields():
+    sql = co_missing_sql("purchase", [("ecommerce", "transaction_id", "string"), ("event_params", "value", "number")])
+
+    assert (
+        "NOT (ecommerce.transaction_id IS NOT NULL AND ecommerce.transaction_id != '(not set)') AS transaction_id"
+        in sql
+    )
+
+
+def test_nested_device_fields_map_to_ga4_columns():
+    assert field_present("device", "device_web_info_browser", "string").startswith(
+        "device.web_info.browser IS NOT NULL"
+    )
+    assert unknown_ga4_fields([("device", "device_category"), ("geo", "country"), ("device", "screen_size")]) == [
+        "device.screen_size"
+    ]

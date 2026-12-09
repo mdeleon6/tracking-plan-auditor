@@ -1,3 +1,4 @@
+import pandas as pd
 import pytest
 
 import plan
@@ -63,3 +64,37 @@ def test_holiday_without_observed_places_shows_just_its_name(plan_folder):
     (plan_folder / "calendar.csv").write_text("date,name,observed\n20201225,Christmas Day,\n20201226,Boxing Day,UK\n")
 
     assert plan.load_holidays() == {"20201225": "Christmas Day", "20201226": "Boxing Day: UK"}
+
+
+def test_locations_must_fit_the_data_source():
+    fields = pd.DataFrame({"location": ["event_params", "column"]})
+
+    with pytest.raises(ValueError, match="location column, which the bigquery source"):
+        plan.check_locations(fields, "bigquery")
+    with pytest.raises(ValueError, match="location event_params, which the duckdb source"):
+        plan.check_locations(fields, "duckdb")
+
+
+def test_ga4_plan_with_an_unknown_device_column_stops_with_a_clear_message():
+    fields = pd.DataFrame({"location": ["device"], "field_name": ["screen_size"]})
+
+    with pytest.raises(ValueError, match=r"device\.screen_size"):
+        plan.check_locations(fields, "bigquery")
+
+
+def test_only_items_fields_can_be_measured_per_product(plan_folder):
+    (plan_folder / "event_fields.csv").write_text(
+        FIELDS + "purchase,country,geo,string,yes,dimension,active,product,orders\n"
+    )
+
+    with pytest.raises(ValueError, match=r"purchase\.country"):
+        plan.load_field_plan()
+
+
+def test_blank_event_names_stop_with_a_clear_message(plan_folder):
+    (plan_folder / "events.csv").write_text(
+        EVENTS + ",ecommerce,Order,active,high,revenue\n,ecommerce,Order,active,high,revenue\n"
+    )
+
+    with pytest.raises(ValueError, match="event_name column has a blank cell"):
+        plan.load_events_plan()

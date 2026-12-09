@@ -18,7 +18,7 @@ from checks import (
     find_missing_days,
     find_type_mismatches,
 )
-from plan import load_dependencies, load_events_plan, load_field_plan
+from plan import check_locations, load_dependencies, load_events_plan, load_field_plan
 from settings import load_settings
 
 ROOT = Path(__file__).parent
@@ -54,6 +54,7 @@ def run_all_checks_duckdb() -> dict:
     settings = load_settings()
     start, end = settings["start_date"], settings["end_date"]
     min_records = settings["min_records_per_day"]
+    check_locations(load_field_plan(), "duckdb")
     fields = required_columns()
     typed = active_columns()
     pairs = list(zip(fields["event_name"], fields["field_name"], strict=True))

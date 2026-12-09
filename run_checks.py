@@ -29,7 +29,7 @@ from checks import (
     find_repeated_item_counts,
     find_type_mismatches,
 )
-from plan import load_dependencies, load_events_plan, load_field_plan
+from plan import check_locations, load_dependencies, load_events_plan, load_field_plan
 from run_duck import run_all_checks_duckdb
 from settings import load_settings
 
@@ -108,7 +108,7 @@ def per_event_fields() -> pd.DataFrame:
         (plan["required"] == "yes")
         & (plan["status"] == "active")
         & (plan["measured_per"] == "event")
-        & (plan["location"].isin(["event_params", "ecommerce", "items"]))
+        & (plan["location"].isin(["event_params", "ecommerce", "items", "geo", "device", "top_level"]))
     ]
 
 
@@ -169,6 +169,7 @@ def run_all_checks() -> dict:
     settings = load_settings()
     if settings["source"] == "duckdb":
         return run_all_checks_duckdb()
+    check_locations(load_field_plan(), "bigquery")
     daily = daily_event_counts()
     check_has_data(daily, settings["start_date"], settings["end_date"])
     repeated, checked = run_item_count_check(settings)
