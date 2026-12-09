@@ -16,6 +16,7 @@ from run_checks import DEMO
 LABELS = {
     "events": "Events",
     "field_gaps": "Field gaps",
+    "coverage_dips": "Coverage dips",
     "type_mismatches": "Types",
     "missing_days": "Missing days",
     "low_days": "Low days",

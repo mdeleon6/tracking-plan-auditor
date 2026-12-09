@@ -52,53 +52,54 @@ def find_field_gaps(
     return merged[merged["coverage_rate"] < min_coverage]
 
 
-def daily_field_coverage(counts: pd.DataFrame, field: str) -> pd.DataFrame:
-    """Return each day's count of events with the field, total events, and coverage, from the daily coverage table."""
-    daily = counts[counts["field_name"] == field][["event_date", "present", "total"]].astype({"present": int, "total": int}).sort_values("event_date")
+def daily_field_coverage(counts: pd.DataFrame, event: str, field: str) -> pd.DataFrame:
+    """Return each day's count of one event's records with the field, total records, and coverage, from the daily coverage table."""
+    rows = counts[(counts["event_name"] == event) & (counts["field_name"] == field)]
+    daily = rows[["event_date", "present", "total"]].astype({"present": int, "total": int}).sort_values("event_date")
     daily["coverage"] = daily["present"] / daily["total"]
     return daily.reset_index(drop=True)
 
 
 def find_coverage_drops(
     counts: pd.DataFrame,
-    fields: list[str],
+    fields: list[tuple[str, str]],
     max_drop: float = 0.10,
     min_records: int = 1,
     alpha: float = 0.05,
 ) -> pd.DataFrame:
-    """Return days when a field's coverage is more than max_drop below typical and too low to be chance, after a Bonferroni correction."""
+    """Return days when an event field's coverage is more than max_drop below typical and too low to be chance, after a Bonferroni correction."""
     if not fields:
-        return pd.DataFrame(columns=["event_date", "field_name", "present", "total", "coverage"])
+        return pd.DataFrame(columns=["event_date", "event_name", "field_name", "present", "total", "coverage"])
     drops = []
     tests = 0
-    for field in fields:
-        daily = daily_field_coverage(counts, field)
+    for event, field in fields:
+        daily = daily_field_coverage(counts, event, field)
         typical = daily["coverage"].median()
         checked = daily[daily["total"] >= min_records]
         tests += len(checked)
         chance = binom.cdf(checked["present"], checked["total"], typical)
         low = checked.assign(chance=chance)
         low = low[low["coverage"] < typical - max_drop]
-        drops.append(low.assign(field_name=field, typical=typical))
+        drops.append(low.assign(event_name=event, field_name=field, typical=typical))
     drops = pd.concat(drops, ignore_index=True)
     return drops[drops["chance"] < alpha / max(tests, 1)]
 
 
 def find_coverage_shifts(
     counts: pd.DataFrame,
-    fields: list[str],
+    fields: list[tuple[str, str]],
     window: int = 7,
     max_drop: float = 0.10,
     min_records: int = 1,
     alpha: float = 0.05,
 ) -> pd.DataFrame:
-    """Return days when a field's coverage is more than max_drop below the previous window days combined and too low to be chance, after a Bonferroni correction."""
+    """Return days when an event field's coverage is more than max_drop below the previous window days combined and too low to be chance, after a Bonferroni correction."""
     if not fields:
-        return pd.DataFrame(columns=["event_date", "field_name", "present", "total", "coverage"])
+        return pd.DataFrame(columns=["event_name", "event_date", "field_name", "present", "total", "coverage"])
     shifts = []
     tests = 0
-    for field in fields:
-        daily = daily_field_coverage(counts, field)
+    for event, field in fields:
+        daily = daily_field_coverage(counts, event, field)
         present_before = daily["present"].shift(1).rolling(window, min_periods=window).sum()
         total_before = daily["total"].shift(1).rolling(window, min_periods=window).sum()
         daily["before"] = present_before / total_before
@@ -106,18 +107,20 @@ def find_coverage_shifts(
         checked = daily[(daily["total"] >= min_records) & daily["before"].notna()]
         tests += len(checked)
         checked = checked.assign(chance=binom.cdf(checked["present"], checked["total"], checked["before"]))
-        shifts.append(checked[checked["coverage"] < checked["before"] - max_drop].assign(field_name=field))
+        shifts.append(checked[checked["coverage"] < checked["before"] - max_drop].assign(event_name=event, field_name=field))
     shifts = pd.concat(shifts, ignore_index=True)
     return shifts[shifts["chance"] < alpha / max(tests, 1)]
 
 
-def find_linked_gaps(co_missing: pd.DataFrame, total: int, alpha: float = 0.05) -> pd.DataFrame:
-    """Return field pairs missing together far more often than chance, after a Bonferroni correction."""
+def find_linked_gaps(co_missing: pd.DataFrame, totals: dict[str, int], alpha: float = 0.05) -> pd.DataFrame:
+    """Return field pairs missing together far more often than chance, using each event's record count, after a Bonferroni correction."""
     pairs = co_missing.astype({"missing_a": int, "missing_b": int, "missing_both": int})
+    total = pairs["event_name"].map(totals).astype(int)
     expected = pairs["missing_a"] * pairs["missing_b"] / total
     chance = hypergeom.sf(pairs["missing_both"] - 1, total, pairs["missing_a"], pairs["missing_b"])
     pairs = pairs.assign(expected=expected, chance=chance)
-    return pairs[pairs["chance"] < alpha / max(len(pairs), 1)].reset_index(drop=True)
+    linked = pairs[pairs["chance"] < alpha / max(len(pairs), 1)]
+    return linked.sort_values(["event_name", "field_a", "field_b"]).reset_index(drop=True)
 
 
 def find_type_mismatches(counts: pd.DataFrame, plan: pd.DataFrame) -> pd.DataFrame:
@@ -134,7 +137,8 @@ def find_repeated_item_counts(counts: pd.DataFrame, min_share: float = 0.5) -> p
     counts = counts.assign(total=counts.groupby("event_name")["events"].transform("sum"))
     counts = counts.assign(share=counts["events"] / counts["total"])
     counts = counts.assign(max_items=counts.groupby("event_name")["items_in_event"].transform("max"))
-    return counts[(counts["items_in_event"] > 1) & (counts["share"] >= min_share)]
+    repeated = counts[(counts["items_in_event"] > 1) & (counts["share"] >= min_share)]
+    return repeated.sort_values(["event_name", "items_in_event"]).reset_index(drop=True)
 
 
 def find_dependency_breaks(daily: pd.DataFrame, dependencies: pd.DataFrame, alpha: float = 0.05) -> pd.DataFrame:

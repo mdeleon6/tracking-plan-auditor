@@ -83,46 +83,34 @@ def run_field_check(observed: set[str], settings: dict) -> pd.DataFrame:
     return find_field_gaps(required, coverage, min_coverage=settings["min_coverage"], observed=observed)
 
 
-def per_event_fields(event: str) -> pd.DataFrame:
-    """Return the plan's required, active fields for one event that are measured per event."""
+def per_event_fields() -> pd.DataFrame:
+    """Return the plan's required, active fields measured per event, for every event."""
     plan = load_field_plan()
     return plan[
-        (plan["event_name"] == event) & (plan["required"] == "yes") & (plan["status"] == "active")
+        (plan["required"] == "yes") & (plan["status"] == "active")
         & (plan["measured_per"] == "event") & (plan["location"].isin(["event_params", "ecommerce", "items"]))
     ]
 
 
-def daily_coverage(event: str) -> pd.DataFrame:
-    """Count, per day, the events that sent each required field the plan measures per event."""
-    rows = per_event_fields(event)
+def daily_coverage(rows: pd.DataFrame) -> pd.DataFrame:
+    """Count, per day, the records of each event that sent each of its required fields, in one query."""
+    if rows.empty:
+        return pd.DataFrame(columns=["event_date", "event_name", "field_name", "present", "total"])
     fields = list(zip(rows["event_name"], rows["location"], rows["field_name"], rows["type"], strict=True))
     return run_query(fill_settings(daily_coverage_sql(fields)))
 
 
-def run_co_missing_check() -> pd.DataFrame:
-    """Count purchases missing each pair of required fields."""
-    rows = per_event_fields("purchase")
-    fields = list(zip(rows["location"], rows["field_name"], rows["type"], strict=True))
-    return run_query(fill_settings(co_missing_sql("purchase", fields)))
-
-
-def run_coverage_drop_check(settings: dict) -> pd.DataFrame:
-    """Find days when a required purchase field's coverage dropped well below normal."""
-    counts = daily_coverage("purchase")
-    fields = per_event_fields("purchase")["field_name"].tolist()
-    return find_coverage_drops(
-        counts, fields, max_drop=settings["max_drop"],
-        min_records=settings["min_records_per_day"], alpha=settings["alpha"],
-    ).assign(event_name="purchase")
-
-
-def run_coverage_shift_check(settings: dict) -> pd.DataFrame:
-    """Find days when add_to_cart quantity coverage fell well below the days before."""
-    counts = daily_coverage("add_to_cart")
-    return find_coverage_shifts(
-        counts, ["quantity"], window=settings["shift_window_days"], max_drop=settings["max_drop"],
-        min_records=settings["min_records_per_day"], alpha=settings["alpha"],
-    ).assign(event_name="add_to_cart")
+def run_co_missing_check(rows: pd.DataFrame) -> pd.DataFrame:
+    """Count each event's records missing each pair of its required fields, for every event with at least two."""
+    results = []
+    for event, event_rows in rows.groupby("event_name"):
+        if len(event_rows) < 2:
+            continue
+        fields = list(zip(event_rows["location"], event_rows["field_name"], event_rows["type"], strict=True))
+        results.append(run_query(fill_settings(co_missing_sql(event, fields))))
+    if not results:
+        return pd.DataFrame(columns=["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both"])
+    return pd.concat(results, ignore_index=True)
 
 
 def run_type_check() -> pd.DataFrame:
@@ -155,13 +143,24 @@ def run_all_checks() -> dict:
     daily = daily_event_counts()
     check_has_data(daily, settings["start_date"], settings["end_date"])
     repeated, checked = run_item_count_check(settings)
-    purchases = int(daily.loc[daily["event_name"] == "purchase", "event_count"].sum())
+    observed = set(daily["event_name"])
+    rows = per_event_fields()
+    rows = rows[rows["event_name"].isin(observed)]
+    counts = daily_coverage(rows)
+    pairs = list(zip(rows["event_name"], rows["field_name"], strict=True))
+    totals = daily.groupby("event_name")["event_count"].sum().astype(int).to_dict()
     return {
         "events": run_event_check(),
-        "field_gaps": run_field_check(set(daily["event_name"]), settings),
-        "co_missing": find_linked_gaps(run_co_missing_check(), purchases, alpha=settings["alpha"]),
-        "coverage_drops": run_coverage_drop_check(settings),
-        "coverage_shifts": run_coverage_shift_check(settings),
+        "field_gaps": run_field_check(observed, settings),
+        "co_missing": find_linked_gaps(run_co_missing_check(rows), totals, alpha=settings["alpha"]),
+        "coverage_drops": find_coverage_drops(
+            counts, pairs, max_drop=settings["max_drop"],
+            min_records=settings["min_records_per_day"], alpha=settings["alpha"],
+        ),
+        "coverage_shifts": find_coverage_shifts(
+            counts, pairs, window=settings["shift_window_days"], max_drop=settings["max_drop"],
+            min_records=settings["min_records_per_day"], alpha=settings["alpha"],
+        ),
         "type_mismatches": run_type_check(),
         "dependency_breaks": run_dependency_check(daily, settings),
         "repeated_item_counts": repeated,

@@ -109,20 +109,61 @@ def describe_field_gaps(gaps: pd.DataFrame, uses: dict[tuple[str, str], str], co
         if ((rows["location"] == "items") & (rows["measured_per"] == "event")).any():
             lines.append("The tracking plan expects these fields on one product per event, the product actually added, so an event counts as covered if at least one of its products has the field.")
         fields = set(rows["field_name"])
-        linked = co_missing[
-            (co_missing["event_name"] == event_name)
-            & (co_missing["missing_both"] > 0)
-            & (co_missing["field_a"].isin(fields) | co_missing["field_b"].isin(fields))
-        ]
-        for _, pair in linked.iterrows():
-            lines.append(
-                f"Records missing both {pair['field_a']} and {pair['field_b']}: {pair['missing_both']} "
-                f"({pair['field_a']} missing on {pair['missing_a']}, {pair['field_b']} missing on {pair['missing_b']}; "
-                f"about {round(pair['expected'])} expected if they went missing independently)."
-            )
+        lines.extend(describe_linked_pairs(co_missing, event_name, fields))
         lines.extend(describe_coverage_drops(drops, event_name, fields, max_drop=max_drop))
         if shifts is not None:
             lines.extend(describe_coverage_shifts(shifts, event_name, fields, window=window, max_drop=max_drop))
+        problems.append("\n".join(lines))
+    return problems
+
+
+def describe_linked_pairs(co_missing: pd.DataFrame, event_name: str, fields: set[str]) -> list[str]:
+    """Write a line for each flagged pair of the event's fields that went missing together on the same records."""
+    linked = co_missing[
+        (co_missing["event_name"] == event_name)
+        & (co_missing["missing_both"] > 0)
+        & (co_missing["field_a"].isin(fields) | co_missing["field_b"].isin(fields))
+    ]
+    return [
+        f"Records missing both {pair['field_a']} and {pair['field_b']}: {pair['missing_both']} "
+        f"({pair['field_a']} missing on {pair['missing_a']}, {pair['field_b']} missing on {pair['missing_b']}; "
+        f"about {round(pair['expected'])} expected if they went missing independently)."
+        for _, pair in linked.iterrows()
+    ]
+
+
+def describe_coverage_dips(
+    gaps: pd.DataFrame,
+    uses: dict[tuple[str, str], str],
+    co_missing: pd.DataFrame,
+    drops: pd.DataFrame,
+    shifts: pd.DataFrame,
+    period: str,
+    min_coverage: float = 0.99,
+    max_drop: float = 0.10,
+    window: int = 7,
+) -> list[str]:
+    """Write one problem description per event for required fields that meet the overall coverage threshold but dropped on some days.
+
+    Fields that miss the threshold are described with their field gap instead, so nothing is reported twice.
+    """
+    gap_keys = set(zip(gaps["event_name"], gaps["field_name"], strict=True))
+    flagged = pd.concat([drops[["event_name", "field_name"]], shifts[["event_name", "field_name"]]]).drop_duplicates()
+    flagged = flagged[[key not in gap_keys for key in zip(flagged["event_name"], flagged["field_name"], strict=True)]]
+    problems = []
+    for event_name, rows in flagged.groupby("event_name"):
+        fields = set(rows["field_name"])
+        lines = [
+            f"Check: daily field coverage. These required fields meet the {min_coverage} coverage threshold over the whole period, but their coverage fell on some days.",
+            f"Data period: {period}.",
+            f"Event: {event_name}",
+            "Fields:",
+        ]
+        for field in sorted(fields):
+            lines.append(f"- {field} (used in: {uses.get((event_name, field), 'not listed')})")
+        lines.extend(describe_linked_pairs(co_missing, event_name, fields))
+        lines.extend(describe_coverage_drops(drops, event_name, fields, max_drop=max_drop))
+        lines.extend(describe_coverage_shifts(shifts, event_name, fields, window=window, max_drop=max_drop))
         problems.append("\n".join(lines))
     return problems
 
@@ -145,7 +186,7 @@ def describe_coverage_drops(drops: pd.DataFrame, event_name: str, fields: set[st
         text = f"(typical daily coverage {typical}%, {missing_on_days} missing records on these days): " + "; ".join(parts)
         by_text.setdefault(text, []).append(field)
     lines = [
-        f"Days when coverage was more than {round(max_drop * 100)} percentage points below the field's typical daily coverage, "
+        f"Days when coverage was more than {max_drop * 100:g} percentage points below the field's typical daily coverage, "
         "and the drop was too large to be chance at that day's volume (checked with a binomial test, corrected for the number of days and fields checked):",
     ]
     for text, names in by_text.items():
@@ -159,7 +200,7 @@ def describe_coverage_shifts(shifts: pd.DataFrame, event_name: str, fields: set[
     if rows.empty:
         return []
     lines = [
-        f"Days when coverage was more than {round(max_drop * 100)} percentage points below the previous {window} days with data combined, and too large to be chance at that day's volume (binomial test, corrected for the number of days checked). "
+        f"Days when coverage was more than {max_drop * 100:g} percentage points below the previous {window} days with data combined, and too large to be chance at that day's volume (binomial test, corrected for the number of days checked). "
         "A flagged day can mark where a lasting change starts: once the lower level becomes normal, later days are not flagged.",
     ]
     for _, row in rows.iterrows():
@@ -169,9 +210,9 @@ def describe_coverage_shifts(shifts: pd.DataFrame, event_name: str, fields: set[
         if pd.isna(row["after"]):
             after = "none in the data"
         elif row["after"] >= row["before"] - max_drop:
-            after = f"{round(row['after'] * 100, 1)}%, back within {round(max_drop * 100)} points of the previous {window} days combined"
+            after = f"{round(row['after'] * 100, 1)}%, back within {max_drop * 100:g} points of the previous {window} days combined"
         else:
-            after = f"{round(row['after'] * 100, 1)}%, still more than {round(max_drop * 100)} points below the previous {window} days combined"
+            after = f"{round(row['after'] * 100, 1)}%, still more than {max_drop * 100:g} points below the previous {window} days combined"
         lines.append(f"- {row['field_name']} on {day}: {row['present']} of {row['total']} ({coverage}%), previous {window} days combined {before}%, next day with data {after}")
     return lines
 

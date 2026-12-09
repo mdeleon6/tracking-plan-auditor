@@ -80,7 +80,7 @@ def test_product_counts_marked_as_not_run(results):
 def test_coverage_shifts(results):
     shifts = results["coverage_shifts"]
     assert set(shifts["field_name"]) == {"transaction_id"}
-    assert list(shifts["event_date"]) == ["20260223", "20260224", "20260225", "20260226", "20260227"]
+    assert list(shifts["event_date"]) == ["20260223", "20260224", "20260225", "20260226"]
 
 
 def test_settings_saved_with_results(results):

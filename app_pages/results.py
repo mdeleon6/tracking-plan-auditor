@@ -75,12 +75,12 @@ with fields:
             "never_seen": st.column_config.CheckboxColumn("Never seen"),
         },
     )
-    st.subheader("Fields missing on the same purchases")
+    st.subheader("Fields missing on the same records")
     pairs = results["co_missing"]
     st.dataframe(
         pairs[pairs["missing_both"] > 0],
         hide_index=True,
-        alt="Pairs of required fields missing on the same purchases",
+        alt="Pairs of required fields missing on the same records",
         column_config={
             "event_name": "Event",
             "field_a": "Field A",
@@ -123,7 +123,7 @@ with coverage:
             "field_name": "Field",
             "present": st.column_config.NumberColumn("Sent"),
             "total": st.column_config.NumberColumn("Events"),
-            "before": st.column_config.NumberColumn("Week before", **percent),
+            "before": st.column_config.NumberColumn(f"Previous {window} days", **percent),
             "coverage": st.column_config.NumberColumn("Coverage", **percent),
             "after": st.column_config.NumberColumn("Next day", **percent),
         },

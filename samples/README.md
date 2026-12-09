@@ -45,7 +45,7 @@ Some bugs show up in more than one check, as they would in a real audit. The kno
 | Missing days | `purchase` on Feb 10, 11 and 12 | 1 |
 | Low days | `add_to_cart` on Mar 4 (45 events vs 161 to 174 on nearby Wednesdays) | 2 |
 | Coverage drop | `transaction_id` on Feb 23 to Mar 1 | 3 |
-| Coverage shift | `transaction_id` on Feb 23 to 27, where the drop starts; by Feb 28 the lower level fills the 7-day baseline (knock-on) | 3 |
+| Coverage shift | `transaction_id` on Feb 23 to 26, where the drop starts. Feb 27 is a real drop but falls just short once the test is corrected for every event and field checked (the coverage drop check still flags it), and by Feb 28 the lower level fills the 7-day baseline (knock-on) | 3 |
 | Field gaps | `transaction_id` 96.8% overall (knock-on) | 3 |
 | Field gaps | `shipping_tier` 90.3% | 4 |
 | Field gaps | `value` 95.2% and `currency` 95.2% (knock-on) | 5 |

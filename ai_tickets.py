@@ -8,6 +8,7 @@ import pandas as pd
 
 from checks import split_low_days
 from describe import (
+    describe_coverage_dips,
     describe_dependency_breaks,
     describe_event_audit,
     describe_field_gaps,
@@ -134,6 +135,10 @@ def describe_all(results: dict) -> dict[str, list[str]]:
             + describe_low_days_by_event(separate, together, results["missing_days"], severities, holidays, event_uses, min_ratio=min_ratio)
         ),
         "dependency_breaks": describe_dependency_breaks(results["dependency_breaks"], event_uses, period),
+        "coverage_dips": describe_coverage_dips(
+            results["field_gaps"], field_uses, results["co_missing"], results["coverage_drops"], results["coverage_shifts"], period,
+            min_coverage=settings["min_coverage"], max_drop=settings["max_drop"], window=settings["shift_window_days"],
+        ),
         "repeated_item_counts": describe_repeated_item_counts(
             results["repeated_item_counts"], event_uses, results["item_count_events_checked"],
             period, min_share=settings["repeated_count_share"],
@@ -143,6 +148,7 @@ def describe_all(results: dict) -> dict[str, list[str]]:
 PREFIXES = {
     "events": "draft_events_",
     "field_gaps": "draft_",
+    "coverage_dips": "draft_coverage_dip_",
     "type_mismatches": "draft_type_",
     "missing_days": "draft_missing_days_",
     "low_days": "draft_low_days_",
