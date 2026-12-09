@@ -49,6 +49,7 @@ Full write-ups: [`view_item_list`](findings/001-view-item-list.md), [`purchase`]
 - Checks event dependencies from the plan (e.g. select_item can't outnumber view_item_list), using GA4 funnel defaults the analyst can edit. Each day is compared with how the two events split over the whole period, so one stray record of a rare event isn't flagged. Works for web and apps alike
 - Flags events where most records with products carry the same product count above 1 (e.g. 90.7% of add_to_cart records carry exactly 12, and none carry more). Single-product records are ignored, since one item is normal
 - **Tells real problems from chance.** A quiet day with 20 records can dip far more by chance than a busy day with 2,000. So the coverage drop, coverage shift and dependency checks flag a day only when the change is too large to be chance at that day's volume (binomial test), and the co-missing check uses a hypergeometric test. Each is corrected for how many days and fields it checks, so a long audit doesn't pile up false alarms
+- Every threshold (e.g. 99% coverage, a 10-point drop, the 7-day window, the chance level) is set in `settings.toml` or on the Setup page. Each run saves the settings it used, so tickets describe the rules that run applied, even if the settings change later
 
 **AI tickets**
 - Turns every check's results into problem descriptions and drafts a ticket for each with Claude. Claude must label any possible cause as unconfirmed and cannot calculate numbers. Days when many events drop together become one ticket
@@ -61,11 +62,10 @@ Full write-ups: [`view_item_list`](findings/001-view-item-list.md), [`purchase`]
 - Labels flagged days from a holiday calendar in the plan, including where each holiday is observed, since the store sells internationally. Claude treats holidays as context, not a cause
 
 **App**
-- A Streamlit app with three pages. Setup edits the table, dates and billing project, and replaces tracking plan files after checking each has the columns the audit reads. Results shows every check in tabs. Tickets drafts one ticket at a time with Claude, shows the severity and unsupported-number checks above each draft, and downloads it as Markdown. Each draft is a paid API call, so nothing is drafted until you ask. The live demo shows a saved run and saved drafts, so it needs no BigQuery login or API key
+- A Streamlit app with three pages. Setup edits the table, dates, billing project and check thresholds, and replaces tracking plan files after checking each has the columns the audit reads. Results shows every check in tabs. Tickets drafts one ticket at a time with Claude, shows the severity and unsupported-number checks above each draft, and downloads it as Markdown. Each draft is a paid API call, so nothing is drafted until you ask. The live demo shows a saved run and saved drafts, so it needs no BigQuery login or API key
 
 **Planned**
 - Run the daily and co-missing checks on every event from the plan, not only purchase and add_to_cart (their SQL is already built from the plan)
-- Move the check thresholds (e.g. 10 points, 7 days) into `settings.toml`
 - A step-by-step guide for running the audit on your own GA4 export and tracking plan
 
 ## How well it works
@@ -92,7 +92,7 @@ and run `streamlit run streamlit_app.py` for the app, or `python run_checks.py` 
 - `findings/`: audit tickets and supporting results
 - `tracking_plan/`: the GA4 plan the data is checked against
 - `samples/`: builds the sample shop database, with its tracking plan and answer key
-- `settings.toml`: which data source, table or database, and date range to audit, and the project billed for BigQuery queries
+- `settings.toml`: which data source, table or database, and date range to audit, the check thresholds, and the project billed for BigQuery queries
 - `settings.py`: reads and writes `settings.toml`
 - `checks.py`: the checks, as pure functions with no database code
 - `run_checks.py`: runs the checks on BigQuery, or passes to `run_duck.py` when the source is DuckDB

@@ -10,6 +10,13 @@ DEFAULTS = {
     "plan_dir": "tracking_plan",
     "source": "bigquery",
     "database": "samples/shop.duckdb",
+    "min_coverage": 0.99,
+    "max_drop": 0.1,
+    "shift_window_days": 7,
+    "alpha": 0.05,
+    "low_day_ratio": 0.5,
+    "low_day_min_events": 5,
+    "repeated_count_share": 0.5,
 }
 
 TEMPLATE = """# Where the auditor reads data from. Change these to point at another GA4 export.
@@ -29,9 +36,33 @@ source = {source}
 
 # DuckDB file to audit when source is "duckdb", relative to this file.
 database = {database}
+
+# Check thresholds. Shares are fractions (0.99 = 99%).
+# Required fields must be present on at least this share of their events or products.
+min_coverage = {min_coverage}
+
+# A day's coverage must fall at least this far below normal to be flagged (0.1 = 10 points).
+max_drop = {max_drop}
+
+# Days of history each day is compared with when looking for lasting drops.
+shift_window_days = {shift_window_days}
+
+# Chance level for the statistical tests: lower means fewer flags, so only stronger evidence is flagged.
+alpha = {alpha}
+
+# A day is low volume when an event is below this share of its typical count for that weekday.
+low_day_ratio = {low_day_ratio}
+
+# Low days are grouped into one ticket when at least this many events are low on the same day.
+low_day_min_events = {low_day_min_events}
+
+# Product counts are flagged when at least this share of records carry the same count above 1.
+repeated_count_share = {repeated_count_share}
 """
 
 TEXT_SETTINGS = ("billing_project", "table", "start_date", "end_date", "plan_dir", "source", "database")
+FRACTION_SETTINGS = ("min_coverage", "max_drop", "alpha", "low_day_ratio", "repeated_count_share")
+COUNT_SETTINGS = ("min_records_per_day", "shift_window_days", "low_day_min_events")
 
 
 def load_settings() -> dict:
@@ -48,4 +79,6 @@ def toml_text(value: str) -> str:
 def settings_text(settings: dict) -> str:
     """Write the settings as the text of settings.toml, with its comments."""
     values = {key: toml_text(str(settings[key])) for key in TEXT_SETTINGS}
-    return TEMPLATE.format(**values, min_records_per_day=int(settings["min_records_per_day"]))
+    values |= {key: round(float(settings[key]), 4) for key in FRACTION_SETTINGS}
+    values |= {key: int(settings[key]) for key in COUNT_SETTINGS}
+    return TEMPLATE.format(**values)

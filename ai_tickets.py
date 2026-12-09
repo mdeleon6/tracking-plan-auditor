@@ -20,7 +20,6 @@ from describe import (
 )
 from plan import load_event_severities, load_event_uses, load_field_uses, load_holidays
 from run_checks import run_all_checks
-from settings import load_settings
 
 SYSTEM_PROMPT = """
 You write data quality tickets from the results of automated tracking checks. The checks have already run and detected the problem. You do not run anything and you cannot see the underlying data, so you only know what is in the input.
@@ -103,33 +102,35 @@ def save_drafts(problems: list[str], prefix: str, skip: Callable[[str], bool] = 
         print(f"{prefix}{number}", severity, find_unsupported_numbers(ticket, problem))
 
 
-def data_period() -> str:
+def data_period(settings: dict) -> str:
     """Write the period set in settings.toml, like Nov 1, 2020 to Jan 31, 2021."""
-    settings = load_settings()
     start = pd.to_datetime(settings["start_date"], format="%Y%m%d")
     end = pd.to_datetime(settings["end_date"], format="%Y%m%d")
     return format_stretch(start, end)
 
 
 def describe_all(results: dict) -> dict[str, list[str]]:
-    """Turn every check's results into problem descriptions, grouped by check, without querying BigQuery again."""
+    """Turn every check's results into problem descriptions, grouped by check, using the settings the checks ran with."""
+    settings = results["settings"]
     severities = load_event_severities()
     event_uses = load_event_uses()
     field_uses = load_field_uses()
     holidays = load_holidays()
-    period = data_period()
-    together, separate = split_low_days(results["low_days"])
+    period = data_period(settings)
+    min_ratio = settings["low_day_ratio"]
+    together, separate = split_low_days(results["low_days"], min_events=settings["low_day_min_events"])
     return {
         "events": describe_event_audit(results["events"], severities, event_uses, period),
         "field_gaps": describe_field_gaps(
             results["field_gaps"], field_uses, results["co_missing"],
             results["coverage_drops"], results["coverage_shifts"], period,
+            min_coverage=settings["min_coverage"], max_drop=settings["max_drop"], window=settings["shift_window_days"],
         ),
         "type_mismatches": describe_type_mismatches(results["type_mismatches"], field_uses, period),
         "missing_days": describe_missing_days(results["missing_days"], results["daily_event_counts"], severities, event_uses),
         "low_days": (
-            describe_low_days_together(together, severities, holidays, event_uses)
-            + describe_low_days_by_event(separate, together, results["missing_days"], severities, holidays, event_uses)
+            describe_low_days_together(together, severities, holidays, event_uses, min_events=settings["low_day_min_events"], min_ratio=min_ratio)
+            + describe_low_days_by_event(separate, together, results["missing_days"], severities, holidays, event_uses, min_ratio=min_ratio)
         ),
         "dependency_breaks": describe_dependency_breaks(results["dependency_breaks"], event_uses, period),
         "repeated_item_counts": describe_repeated_item_counts(

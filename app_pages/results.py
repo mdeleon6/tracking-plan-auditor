@@ -54,11 +54,12 @@ with events:
                 names = sorted(results["events"][key])
                 st.markdown("\n".join(f"- `{name}`" for name in names) or "None")
 with fields:
-    st.subheader("Required fields below 99%")
+    coverage = round(results["settings"]["min_coverage"] * 100)
+    st.subheader(f"Required fields below {coverage}%")
     st.dataframe(
         results["field_gaps"],
         hide_index=True,
-        alt="Required fields below 99% coverage",
+        alt=f"Required fields below {coverage}% coverage",
         column_config={
             "event_name": "Event",
             "field_name": "Field",
@@ -103,7 +104,7 @@ with coverage:
             "typical": st.column_config.NumberColumn("Usual coverage", **percent),
         },
     )
-    st.subheader("Days far below the week before")
+    st.subheader(f"Days far below the previous {results['settings']['shift_window_days']} days")
     st.dataframe(
         with_dates(results["coverage_shifts"]),
         hide_index=True,

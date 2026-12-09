@@ -82,7 +82,7 @@ def describe_missing_days(missing: dict[str, set[str]], daily: pd.DataFrame, sev
     return problems
 
 
-def describe_field_gaps(gaps: pd.DataFrame, uses: dict[tuple[str, str], str], co_missing: pd.DataFrame, drops: pd.DataFrame, shifts: pd.DataFrame | None = None, period: str | None = None, min_coverage: float = 0.99) -> list[str]:
+def describe_field_gaps(gaps: pd.DataFrame, uses: dict[tuple[str, str], str], co_missing: pd.DataFrame, drops: pd.DataFrame, shifts: pd.DataFrame | None = None, period: str | None = None, min_coverage: float = 0.99, max_drop: float = 0.10, window: int = 7) -> list[str]:
     """Group field gaps into problem descriptions, one per event and coverage rate."""
     problems = []
     for (event_name, rate), rows in gaps.groupby(["event_name", "coverage_rate"]):
@@ -120,9 +120,9 @@ def describe_field_gaps(gaps: pd.DataFrame, uses: dict[tuple[str, str], str], co
                 f"({pair['field_a']} missing on {pair['missing_a']}, {pair['field_b']} missing on {pair['missing_b']}; "
                 f"about {round(pair['expected'])} expected if they went missing independently)."
             )
-        lines.extend(describe_coverage_drops(drops, event_name, fields))
+        lines.extend(describe_coverage_drops(drops, event_name, fields, max_drop=max_drop))
         if shifts is not None:
-            lines.extend(describe_coverage_shifts(shifts, event_name, fields))
+            lines.extend(describe_coverage_shifts(shifts, event_name, fields, window=window, max_drop=max_drop))
         problems.append("\n".join(lines))
     return problems
 
