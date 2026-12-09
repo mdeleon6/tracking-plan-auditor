@@ -3,7 +3,7 @@
 import pandas as pd
 import streamlit as st
 
-from checks import check_saved_results
+from checks import check_saved_results, split_never_seen
 from run_checks import DEMO, load_snapshot, run_all_checks
 from settings import SOURCES, load_settings, run_settings
 
@@ -32,7 +32,7 @@ if DEMO:
 if st.button("Run audit", type="primary", icon=":material/play_arrow:"):
     try:
         st.session_state["results"] = load_results()
-    except ValueError as error:
+    except (ValueError, OSError) as error:
         for key in ("results", "drafts"):
             st.session_state.pop(key, None)
         st.error(str(error), icon=":material/error:")
@@ -72,8 +72,10 @@ with events:
 with fields:
     min_coverage = f"{settings['min_coverage'] * 100:g}"
     st.subheader(f"Required fields below {min_coverage}%")
+    gaps = results["field_gaps"]
+    never_seen, no_products = split_never_seen(gaps)
     st.dataframe(
-        results["field_gaps"],
+        gaps.assign(never_seen=never_seen, no_products=no_products),
         hide_index=True,
         alt=f"Required fields below {min_coverage}% coverage",
         column_config={
@@ -83,6 +85,7 @@ with fields:
             "measured_per": "Measured per",
             "coverage_rate": st.column_config.ProgressColumn("Coverage", format="percent", min_value=0, max_value=1),
             "never_seen": st.column_config.CheckboxColumn("Never seen"),
+            "no_products": st.column_config.CheckboxColumn("No products"),
         },
     )
     st.subheader("Fields missing on the same records")

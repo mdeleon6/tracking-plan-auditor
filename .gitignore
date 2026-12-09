@@ -15,3 +15,7 @@ data/raw/
 
 # Sample database (rebuilt by samples/make_shop_db.py)
 samples/shop.duckdb
+
+# Folders used while swapping in new ticket drafts (see ai_tickets.replace_drafts)
+ai_drafts.new/
+ai_drafts.old/

@@ -74,6 +74,16 @@ def find_field_gaps(
     return merged[merged["coverage_rate"] < min_coverage]
 
 
+def split_never_seen(gaps: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
+    """Split the field gaps with no coverage at all into (never seen, no products).
+
+    An items field has no coverage when its event never had products, so there was nothing to measure:
+    its column was checked against the export before the audit ran. Any other field never appeared.
+    """
+    no_products = gaps["never_seen"] & (gaps["location"] == "items")
+    return gaps["never_seen"] & ~no_products, no_products
+
+
 def daily_field_coverage(counts: pd.DataFrame, event: str, field: str) -> pd.DataFrame:
     """Return each day's count of one event's records with the field, total records, and coverage, from the daily coverage table."""
     rows = counts[(counts["event_name"] == event) & (counts["field_name"] == field)]

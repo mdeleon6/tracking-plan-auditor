@@ -55,20 +55,27 @@ def event_tables(con: duckdb.DuckDBPyConnection) -> list[str]:
     return tables["table_name"].tolist()
 
 
-def table_columns(con: duckdb.DuckDBPyConnection) -> set[tuple[str, str]]:
-    """Return every (table, column) pair in the default schema."""
-    columns = con.sql(
-        "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = current_schema()"
-    ).df()
-    return set(zip(columns["table_name"], columns["column_name"], strict=True))
+def column_key(table: str, column: str) -> tuple[str, str]:
+    """Return a (table, column) pair in lower case: DuckDB names ignore case, so the plan's spelling may differ."""
+    return table.lower(), column.lower()
 
 
 def column_types(con: duckdb.DuckDBPyConnection) -> dict[tuple[str, str], str]:
-    """Return the data type of every (table, column) pair in the default schema."""
+    """Return the data type of every (table, column) pair in the default schema, keyed by column_key."""
     columns = con.sql(
         "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema()"
     ).df()
-    return dict(zip(zip(columns["table_name"], columns["column_name"], strict=True), columns["data_type"], strict=True))
+    return {
+        column_key(table, column): data_type
+        for table, column, data_type in zip(
+            columns["table_name"], columns["column_name"], columns["data_type"], strict=True
+        )
+    }
+
+
+def table_columns(con: duckdb.DuckDBPyConnection) -> set[tuple[str, str]]:
+    """Return every (table, column) pair in the default schema, keyed by column_key."""
+    return set(column_types(con))
 
 
 def filled(field: str) -> str:
@@ -102,7 +109,7 @@ def field_coverage(
         WHERE {in_range(start_date, end_date)}
         HAVING COUNT(*) > 0"""
         for event, field in fields
-        if (event, field) in columns
+        if column_key(event, field) in columns
     ]
     if not parts:
         return pd.DataFrame(columns=["event_name", "field_name", "location", "coverage_rate", "measured_per"])
@@ -121,7 +128,7 @@ def daily_coverage(
         WHERE {in_range(start_date, end_date)}
         GROUP BY 1"""
         for event, field in fields
-        if (event, field) in columns
+        if column_key(event, field) in columns
     ]
     if not parts:
         return pd.DataFrame(columns=["event_date", "event_name", "field_name", "present", "total"])
@@ -140,7 +147,7 @@ def value_types(
     types = column_types(con)
     parts = []
     for event, field, planned in fields:
-        column_type = types.get((event, field))
+        column_type = types.get(column_key(event, field))
         if column_type is None:
             continue
         if column_type.startswith(NUMBER_TYPES):
@@ -169,7 +176,7 @@ def co_missing(
 ) -> pd.DataFrame:
     """Count one event's rows missing each pair of fields, alone and together, and the rows counted, skipping fields with no column."""
     columns = table_columns(con)
-    present = [field for field in fields if (event, field) in columns]
+    present = [field for field in fields if column_key(event, field) in columns]
     pairs = list(combinations(present, 2))
     if not pairs:
         return pd.DataFrame(columns=CO_MISSING_COLUMNS)

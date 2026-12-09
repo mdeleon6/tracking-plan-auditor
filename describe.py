@@ -2,6 +2,8 @@
 
 import pandas as pd
 
+from checks import split_never_seen
+
 
 def group_consecutive_dates(dates: set[str]) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
     """Turn a set of YYYYMMDD dates into (first day, last day) stretches."""
@@ -109,17 +111,23 @@ def describe_field_gaps(
         ]
         if period is not None:
             lines.insert(1, f"Data period: {period}.")
-        for _, row in rows.iterrows():
+        never_seen, no_products = split_never_seen(rows)
+        for (_, row), never, empty in zip(rows.iterrows(), never_seen, no_products, strict=True):
             unit = row["measured_per"]
             used = uses.get((event_name, row["field_name"]), "not listed")
-            never = ", never appeared in the data" if row["never_seen"] else ""
+            note = ", never appeared in the data" if never else ", no products to measure" if empty else ""
             lines.append(
-                f"- {row['field_name']} (location: {row['location']}, measured per {unit}; used in: {used}{never})"
+                f"- {row['field_name']} (location: {row['location']}, measured per {unit}; used in: {used}{note})"
             )
-        if rows["never_seen"].any():
+        if never_seen.any():
             lines.append(
                 "A field that never appeared has no values at all in the data period. This can mean it is never sent, "
                 "or that its name in the tracking plan does not match the name in the data, such as a typo or a renamed field."
+            )
+        if no_products.any():
+            lines.append(
+                f"No {event_name} record in the data period had any products, so its items fields had nothing to "
+                "measure. The products list itself is missing from this event."
             )
         if ((rows["location"] == "items") & (rows["measured_per"] == "event")).any():
             lines.append(

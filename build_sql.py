@@ -17,21 +17,44 @@ PLAN_TYPES = {"STRING": "string", "INT64": "number", "FLOAT64": "number", "NUMER
 
 # Field and event names go into the SQL as written, so they must be plain names: letters, digits and underscores.
 PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# Columns of the event row may be nested, written with dots as in the export, e.g. traffic_source.medium.
+COLUMN_PATH = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
+
+
+def check_table(table: str) -> None:
+    """Stop with a clear message unless the table is a dataset's daily export tables, like project.dataset.events_*.
+
+    Every scan picks the days with _TABLE_SUFFIX, which only a wildcard table has.
+    """
+    if "." not in table or not table.endswith("*"):
+        raise ValueError(
+            f"The GA4 export table {table!r} must name the dataset and end in *, e.g. project.dataset.events_*, "
+            "so the audit dates pick the daily tables."
+        )
 
 
 def ga4_schema_sql(table: str, start_date: str, end_date: str) -> str:
-    """Write SQL listing every column and nested field of the export tables in the date range, with its type.
+    """Write SQL listing every column and nested field the audit's scans can read, with its types.
 
+    A wildcard query (events_*) reads its columns from the newest table matching the wildcard, whatever the
+    dates, so only that table's columns are listed. Each column's types come from that table and from the
+    tables in the date range, since a range table holding another type makes the scan fail.
+    The table must be a wildcard table (see check_table).
+    in_range says whether a row comes from a table in the date range, so an empty range can be reported.
     Reads only table metadata, so it costs BigQuery's minimum charge, not a scan of the data.
     """
+    check_table(table)
     dataset, name = table.rsplit(".", 1)
-    if name.endswith("*"):
-        prefix = name.removesuffix("*")
-        tables = f"table_name BETWEEN '{prefix}{start_date}' AND '{prefix}{end_date}'"
-    else:
-        tables = f"table_name = '{name}'"
+    columns = f"`{dataset}.INFORMATION_SCHEMA.COLUMN_FIELD_PATHS`"
+    prefix = name.removesuffix("*")
+    in_range = f"table_name BETWEEN '{prefix}{start_date}' AND '{prefix}{end_date}'"
     return (
-        f"SELECT DISTINCT field_path, data_type FROM `{dataset}.INFORMATION_SCHEMA.COLUMN_FIELD_PATHS` WHERE {tables}"
+        f"WITH scanned AS (SELECT table_name FROM `{dataset}.INFORMATION_SCHEMA.TABLES` "
+        f"WHERE STARTS_WITH(table_name, '{prefix}') AND table_type = 'BASE TABLE' "
+        "ORDER BY creation_time DESC LIMIT 1)\n"
+        f"SELECT DISTINCT field_path, data_type, {in_range} AS in_range FROM {columns} "
+        f"WHERE ({in_range} OR table_name IN (SELECT table_name FROM scanned)) "
+        f"AND field_path IN (SELECT field_path FROM {columns} WHERE table_name IN (SELECT table_name FROM scanned))"
     )
 
 
@@ -40,32 +63,64 @@ def ga4_column(location: str, field: str) -> str:
 
     Fields may be named with their location in front, as in the GA4 interface: device_category is the
     column device.category, and device_web_info_browser is device.web_info.browser.
-    top_level fields are columns of the event row itself.
+    top_level fields are columns of the event row itself. Nested columns are written with dots,
+    e.g. traffic_source.medium.
     """
-    name = field.removeprefix(location + "_")
-    if location == "device" and name.startswith("web_info_"):
-        name = "web_info." + name.removeprefix("web_info_")
+    name = field
+    for prefix in (location + "_", location + "."):
+        if name.lower().startswith(prefix):
+            name = name[len(prefix) :]
+    if location == "device" and name.lower().startswith("web_info_"):
+        name = "web_info." + name[len("web_info_") :]
     if location == "top_level":
         return name
     return f"{location}.{name}"
 
 
-def ga4_field_problem(location: str, field: str, field_type: str, schema: dict[str, str]) -> str | None:
+def repeated_parent(path: str, location: str, schema: dict[str, set[str]]) -> str | None:
+    """Return the repeated column a path runs through, if any (items fields sit in items by design)."""
+    parts = path.split(".")
+    for depth in range(2 if location == "items" else 1, len(parts)):
+        parent = ".".join(parts[:depth])
+        if any(t.startswith("ARRAY") for t in schema.get(parent, ())):
+            return parent
+    return None
+
+
+def ga4_field_problem(location: str, field: str, field_type: str, schema: dict[str, set[str]]) -> str | None:
     """Return why the export can't hold a plan field as planned, or None if it can.
 
-    schema maps each column path in the export (e.g. geo.country, items.quantity) to its BigQuery type.
+    schema maps each column path the scans can read, in lower case (e.g. geo.country, items.quantity), to its
+    BigQuery types. Column names in BigQuery ignore case, so the plan's spelling is matched in lower case.
     event_params keys are data, not columns, so any key is allowed: one never sent is reported as never seen.
     """
     if location == "event_params":
         return None
     path = f"items.{field}" if location == "items" else ga4_column(location, field)
-    actual = schema.get(path)
-    if actual is None:
-        return f"the export has no column {path}"
-    if actual not in PLAN_TYPES:
+    key = path.lower()
+    types = schema.get(key)
+    if types is None:
+        spelled = key.replace(".", "_")
+        nested = sorted(
+            known
+            for known in schema
+            if known.replace(".", "_") == spelled and not repeated_parent(known, location, schema)
+        )
+        hint = f"; write it as {nested[0]}" if nested else ""
+        return f"the export has no column {path}{hint}"
+    # A repeated column holds a list per record, so a field inside it has no single value to check.
+    parent = repeated_parent(key, location, schema)
+    if parent:
+        return f"{parent} is a repeated column, so {path} has no single value to check"
+    # A wildcard scan fails when the tables hold a column in different types, even INT64 and FLOAT64.
+    if len(types) > 1:
+        return f"{path} holds {', '.join(sorted(types))} in different tables; audit dates where it has one type"
+    (actual,) = types
+    kind = PLAN_TYPES.get(actual)
+    if kind is None:
         return f"{path} holds {actual}, which the plan can't type as string or number"
-    if PLAN_TYPES[actual] != field_type:
-        return f"{path} holds a {PLAN_TYPES[actual]}, not a {field_type}"
+    if kind != field_type:
+        return f"{path} holds a {kind}, not a {field_type}"
     return None
 
 

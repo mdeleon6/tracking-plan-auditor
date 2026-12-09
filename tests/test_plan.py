@@ -1,3 +1,5 @@
+import io
+
 import pandas as pd
 import pytest
 
@@ -86,6 +88,8 @@ def test_locations_must_fit_the_data_source():
             "location": ["event_params", "column"],
             "field_name": ["value", "tax"],
             "type": ["number", "number"],
+            "required": ["yes", "yes"],
+            "status": ["active", "active"],
         }
     )
 
@@ -102,10 +106,11 @@ def test_ga4_plan_with_an_unknown_column_stops_with_a_clear_message():
             "location": ["device", "ecommerce", "ecommerce"],
             "field_name": ["screen_size", "purchase_revenu", "old_revenue"],
             "type": ["string", "number", "number"],
+            "required": ["yes", "yes", "yes"],
             "status": ["active", "active", "deprecated"],
         }
     )
-    schema = {"device.category": "STRING", "ecommerce.purchase_revenue": "FLOAT64"}
+    schema = {"device.category": {"STRING"}, "ecommerce.purchase_revenue": {"FLOAT64"}}
 
     with pytest.raises(ValueError, match=r"purchase\.purchase_revenu .* session_start\.screen_size") as error:
         plan.check_ga4_columns(fields, schema)
@@ -114,11 +119,96 @@ def test_ga4_plan_with_an_unknown_column_stops_with_a_clear_message():
 
 def test_ga4_plan_with_an_odd_event_name_stops_with_a_clear_message():
     fields = pd.DataFrame(
-        {"event_name": ["add to cart"], "location": ["event_params"], "field_name": ["value"], "type": ["number"]}
+        {
+            "event_name": ["add to cart"],
+            "location": ["event_params"],
+            "field_name": ["value"],
+            "type": ["number"],
+            "required": ["yes"],
+            "status": ["active"],
+        }
     )
 
-    with pytest.raises(ValueError, match="not plain names: add to cart"):
+    with pytest.raises(ValueError, match="not plain names: 'add to cart'"):
         plan.check_locations(fields, "bigquery")
+
+
+def test_fields_the_audit_never_reads_cannot_stop_it():
+    # An optional items field the export lacks, a deprecated param with a legacy name, and a planned field
+    # in a location this source doesn't have: none is queried, so none may stop the audit.
+    fields = pd.DataFrame(
+        {
+            "event_name": ["purchase", "purchase", "purchase"],
+            "location": ["items", "event_params", "column"],
+            "field_name": ["item_variant", "old-param", "tax"],
+            "type": ["string", "string", "number"],
+            "required": ["no", "yes", "yes"],
+            "status": ["active", "deprecated", "planned"],
+        }
+    )
+
+    plan.check_locations(fields, "bigquery")
+    plan.check_ga4_columns(fields, {"items.quantity": {"INT64"}})
+
+
+def test_an_optional_event_params_field_is_still_name_checked_since_its_type_is_queried():
+    fields = pd.DataFrame(
+        {
+            "event_name": ["purchase"],
+            "location": ["event_params"],
+            "field_name": ["coupon code"],
+            "type": ["string"],
+            "required": ["no"],
+            "status": ["active"],
+        }
+    )
+
+    with pytest.raises(ValueError, match="not plain names: 'coupon code'"):
+        plan.check_locations(fields, "bigquery")
+
+
+def test_only_columns_of_the_event_row_may_be_dotted_paths():
+    fields = pd.DataFrame(
+        {
+            "event_name": ["session_start", "purchase"],
+            "location": ["top_level", "items"],
+            "field_name": ["traffic_source.medium", "item_params.key"],
+            "type": ["string", "string"],
+            "required": ["yes", "yes"],
+            "status": ["active", "active"],
+        }
+    )
+
+    with pytest.raises(ValueError, match=r"not plain names: 'item_params\.key'\. Use"):
+        plan.check_locations(fields, "bigquery")
+
+
+def test_a_stray_space_in_a_name_is_visible_in_the_message():
+    fields = pd.DataFrame(
+        {
+            "event_name": ["page_view"],
+            "location": ["event_params"],
+            "field_name": ["page_location "],
+            "type": ["string"],
+            "required": ["yes"],
+            "status": ["active"],
+        }
+    )
+
+    with pytest.raises(ValueError, match="not plain names: 'page_location '"):
+        plan.check_locations(fields, "bigquery")
+
+
+def test_a_missing_plan_file_stops_with_a_clear_message(plan_folder):
+    with pytest.raises(ValueError, match=r"has no event_fields\.csv"):
+        plan.load_field_plan()
+
+
+def test_a_calendar_row_without_a_date_stops_with_a_clear_message(plan_folder):
+    (plan_folder / "calendar.csv").write_text("date,name,observed\n,Christmas Day,widely observed\n")
+
+    with pytest.raises(ValueError, match="date column has a blank cell"):
+        plan.load_holidays()
 
 
 def test_blank_dependency_stops_with_a_clear_message(plan_folder):
@@ -182,7 +272,9 @@ def test_a_column_the_export_lacks_stops_the_audit_after_only_the_schema_query(p
         queries.append(sql)
         if "INFORMATION_SCHEMA" not in sql:
             raise AssertionError("A data query ran before the plan's columns were checked")
-        return pd.DataFrame({"field_path": ["ecommerce.purchase_revenue"], "data_type": ["FLOAT64"]})
+        return pd.DataFrame(
+            {"field_path": ["ecommerce.purchase_revenue"], "data_type": ["FLOAT64"], "in_range": [True]}
+        )
 
     monkeypatch.setattr(run_checks, "run_query", schema_only)
     monkeypatch.setattr(run_checks, "load_settings", lambda: GA4_SETTINGS)
@@ -193,10 +285,71 @@ def test_a_column_the_export_lacks_stops_the_audit_after_only_the_schema_query(p
 
 
 def test_no_export_tables_in_the_date_range_stops_with_a_clear_message(monkeypatch):
-    monkeypatch.setattr(run_checks, "run_query", lambda sql: pd.DataFrame(columns=["field_path", "data_type"]))
+    # No tables at all, or only the newest table, outside the dates: either way there is nothing to audit.
+    nothing = pd.DataFrame(columns=["field_path", "data_type", "in_range"])
+    only_newest = pd.DataFrame({"field_path": ["platform"], "data_type": ["STRING"], "in_range": [False]})
 
-    with pytest.raises(ValueError, match=r"No tables match project\.dataset\.events_"):
-        run_checks.ga4_schema(GA4_SETTINGS)
+    for rows in (nothing, only_newest):
+        monkeypatch.setattr(run_checks, "run_query", lambda sql, rows=rows: rows)
+        with pytest.raises(ValueError, match=r"No tables match project\.dataset\.events_"):
+            run_checks.ga4_schema(GA4_SETTINGS)
+
+
+def test_the_schema_keeps_every_type_a_column_has_across_tables_in_lower_case(monkeypatch):
+    rows = pd.DataFrame(
+        {
+            "field_path": ["stream_id", "stream_id", "Platform"],
+            "data_type": ["INT64", "STRING", "STRING"],
+            "in_range": [True, False, True],
+        }
+    )
+    monkeypatch.setattr(run_checks, "run_query", lambda sql: rows)
+
+    assert run_checks.ga4_schema(GA4_SETTINGS) == {"stream_id": {"INT64", "STRING"}, "platform": {"STRING"}}
+
+
+def test_values_like_na_are_read_as_written_and_only_empty_cells_are_blank():
+    content = b"date,name,observed\n20201126,Thanksgiving,NA\n20201225,Christmas Day,\n"
+
+    calendar = plan.read_plan_csv(io.BytesIO(content), "calendar.csv", dtype=str)
+
+    assert calendar["observed"].iloc[0] == "NA"
+    assert pd.isna(calendar["observed"].iloc[1])
+
+
+def test_an_unclosed_quote_is_reported_as_unreadable_not_as_extra_cells():
+    content = b'event_name,status\npurchase,"active\n'
+
+    with pytest.raises(ValueError, match="can't be read as a CSV file") as error:
+        plan.read_plan_csv(io.BytesIO(content), "events.csv", dtype=str)
+    assert "commas" not in str(error.value)
+
+
+def test_a_blank_calendar_date_says_the_date_is_missing(plan_folder):
+    (plan_folder / "calendar.csv").write_text("date,name,observed\n,Christmas Day,\n")
+
+    with pytest.raises(ValueError, match=r"date column has a blank cell\. Fill it in on every row"):
+        plan.load_holidays()
+
+
+def test_a_plan_file_that_cant_be_read_as_written_stops_with_a_clear_message():
+    # Each shows as a message in Setup and on Results, not a traceback, and names the file.
+    cases = {
+        b"": "events.csv is empty",
+        b"event_name,status\npurchase,active\nrefund,active,extra\n": "more cells than the header",
+        "event_name,status\nNoël,active\n".encode("latin-1"): "isn't saved as UTF-8",
+    }
+    for content, message in cases.items():
+        with pytest.raises(ValueError, match=message):
+            plan.read_plan_csv(io.BytesIO(content), "events.csv", dtype=str)
+
+
+def test_an_extra_cell_in_the_first_row_is_refused_not_shifted():
+    # pandas would read this as event_name=Order, status=active, with "purchase" moved into the row labels.
+    content = b"event_name,description,status\npurchase,Order, completed,active\n"
+
+    with pytest.raises(ValueError, match="more cells than the header"):
+        plan.read_plan_csv(io.BytesIO(content), "events.csv", dtype=str)
 
 
 def test_every_plan_file_has_a_check():
@@ -233,3 +386,138 @@ def test_a_bad_calendar_stops_the_audit_before_any_query(plan_folder, monkeypatc
 
     with pytest.raises(ValueError, match=r"calendar\.csv is missing columns"):
         run_checks.run_all_checks()
+
+
+def test_an_event_name_with_spaces_around_it_stops_with_a_clear_message(plan_folder):
+    (plan_folder / "events.csv").write_text(EVENTS + "purchase ,ecommerce,Order,active,high,revenue\n")
+
+    with pytest.raises(ValueError, match="event_name column has spaces around 'purchase '"):
+        plan.load_events_plan()
+
+
+def fields_plan(*rows: tuple[str, str, str]) -> pd.DataFrame:
+    """A field plan with active, required rows of (event_name, location, field_name)."""
+    return pd.DataFrame(
+        {
+            "event_name": [row[0] for row in rows],
+            "field_name": [row[2] for row in rows],
+            "location": [row[1] for row in rows],
+            "type": ["string"] * len(rows),
+            "required": ["yes"] * len(rows),
+            "status": ["active"] * len(rows),
+            "measured_per": ["event"] * len(rows),
+            "used_in": ["orders"] * len(rows),
+        }
+    )
+
+
+def test_two_spellings_of_one_column_count_as_the_same_field():
+    same_column = [
+        fields_plan(("purchase", "geo", "Country"), ("purchase", "geo", "country")),
+        fields_plan(("purchase", "device", "device_category"), ("purchase", "device", "category")),
+        fields_plan(("purchase", "column", "Tax"), ("purchase", "column", "tax")),
+        fields_plan(("purchase", "event_params", "transaction_id"), ("purchase", "ecommerce", "transaction_id")),
+    ]
+    for fields in same_column:
+        with pytest.raises(ValueError, match="lists these active fields more than once"):
+            plan.check_field_plan(fields)
+
+
+def test_event_params_keys_differing_in_case_are_different_fields():
+    # Param keys are data, and data is case-sensitive, so these are two keys.
+    plan.check_field_plan(fields_plan(("purchase", "event_params", "Coupon"), ("purchase", "event_params", "coupon")))
+
+
+def test_a_dependency_on_an_event_not_in_the_plan_stops_the_audit_before_any_query(plan_folder, monkeypatch):
+    (plan_folder / "event_fields.csv").write_text(FIELDS)
+    (plan_folder / "event_dependencies.csv").write_text(
+        "event_name,requires,reason\npurchase,begin_chekout,checkout first\n"
+    )
+
+    def no_queries(sql):
+        raise AssertionError("BigQuery was queried before the plan was checked")
+
+    monkeypatch.setattr(run_checks, "run_query", no_queries)
+    monkeypatch.setattr(run_checks, "load_settings", lambda: GA4_SETTINGS)
+
+    with pytest.raises(ValueError, match=r"names events that aren't in events\.csv: begin_chekout"):
+        run_checks.run_all_checks()
+
+
+def test_two_holidays_on_one_date_keep_both_labels(plan_folder):
+    (plan_folder / "calendar.csv").write_text(
+        "date,name,observed\n20201225,Christmas Day,\n20201225,Regional festival,Region A\n"
+    )
+
+    assert plan.load_holidays() == {"20201225": "Christmas Day; Regional festival: Region A"}
+
+
+def test_rows_shifted_by_an_extra_cell_are_refused_whatever_pandas_makes_of_the_row_labels(tmp_path):
+    # With a whole-number first column, pandas labels the shifted rows 1, 2, ... as if nothing were wrong.
+    path = tmp_path / "events.csv"
+    path.write_text(
+        "id,event_name,status,severity_if_missing,used_in\n1,purchase,active,high,revenue, AOV\n2,refund,active,high,net\n"
+    )
+
+    with pytest.raises(ValueError, match="line 2 has more cells than the header"):
+        plan.read_plan_csv(path, "events.csv")
+
+
+def test_a_trailing_comma_is_named_as_the_cause():
+    content = io.BytesIO(b"event_name,status\npurchase,active,\n")
+
+    with pytest.raises(ValueError, match="line 2 ends with an extra comma"):
+        plan.read_plan_csv(content, "events.csv", dtype=str)
+
+
+def test_a_file_the_csv_reader_cant_read_is_shown_as_a_message():
+    with pytest.raises(ValueError, match="can't be read as a CSV file"):
+        # A cell longer than the csv module allows (131,072 characters by default).
+        content = b'event_name,status\n"' + b"x" * 200_000 + b'",active\n'
+        plan.read_plan_csv(io.BytesIO(content), "events.csv", dtype=str)
+
+
+def test_an_excel_byte_order_mark_is_not_part_of_the_first_column_name():
+    frame = plan.read_plan_csv(io.BytesIO(b"\xef\xbb\xbfevent_name,status\npurchase,active\n"), "events.csv")
+
+    assert list(frame.columns) == ["event_name", "status"]
+
+
+def test_an_unknown_severity_stops_with_a_clear_message(plan_folder):
+    (plan_folder / "events.csv").write_text(EVENTS + "refund,ecommerce,Refund,active,N/A,net revenue\n")
+
+    with pytest.raises(ValueError, match="severity_if_missing column has N/A"):
+        plan.load_events_plan()
+
+
+def test_a_dependency_on_a_deprecated_event_stops_with_a_clear_message():
+    events = pd.DataFrame({"event_name": ["purchase", "begin_checkout_v1"], "status": ["active", "deprecated"]})
+    dependencies = pd.DataFrame({"event_name": ["purchase"], "requires": ["begin_checkout_v1"], "reason": ["x"]})
+
+    with pytest.raises(ValueError, match=r"aren't active in events\.csv: begin_checkout_v1"):
+        plan.check_dependency_events(dependencies, events)
+
+
+def test_a_dependency_listed_twice_stops_with_a_clear_message(plan_folder):
+    (plan_folder / "event_dependencies.csv").write_text(
+        "event_name,requires,reason\npurchase,begin_checkout,checkout first\npurchase,begin_checkout,again\n"
+    )
+
+    with pytest.raises(ValueError, match="more than once: purchase requires begin_checkout"):
+        plan.load_dependencies()
+
+
+def test_a_dependency_without_a_reason_stops_with_a_clear_message(plan_folder):
+    (plan_folder / "event_dependencies.csv").write_text("event_name,requires,reason\npurchase,begin_checkout,\n")
+
+    with pytest.raises(ValueError, match="reason column has a blank cell"):
+        plan.load_dependencies()
+
+
+def test_active_fields_for_an_event_not_in_the_plan_stop_with_a_clear_message():
+    events = pd.DataFrame({"event_name": ["purchase"], "status": ["active"]})
+    fields = fields_plan(("purchse", "event_params", "transaction_id"))
+
+    with pytest.raises(ValueError, match="active fields for events that aren't in events"):
+        plan.check_field_events(fields, events)
+    plan.check_field_events(fields.assign(status="deprecated"), events)

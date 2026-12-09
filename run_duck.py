@@ -19,7 +19,15 @@ from checks import (
     find_missing_days,
     find_type_mismatches,
 )
-from plan import check_locations, load_dependencies, load_events_plan, load_field_plan, load_holidays
+from plan import (
+    check_dependency_events,
+    check_field_events,
+    check_locations,
+    load_dependencies,
+    load_events_plan,
+    load_field_plan,
+    load_holidays,
+)
 from settings import load_settings
 
 ROOT = Path(__file__).parent
@@ -28,19 +36,38 @@ NO_ITEM_CHECK = pd.DataFrame(columns=["event_name", "items_in_event", "events", 
 
 
 def connect() -> duckdb.DuckDBPyConnection:
-    """Open the DuckDB file named in settings.toml, read-only, or explain how to get it if it is missing."""
+    """Open the DuckDB file named in settings.toml, read-only, or explain why it can't be opened."""
     path = ROOT / load_settings()["database"]
     if not path.exists():
         raise ValueError(
             f"No database at {path}. Check the database setting, "
             "or build the shop sample with: python samples/make_shop_db.py"
         )
-    return duckdb.connect(str(path), read_only=True)
+    try:
+        return duckdb.connect(str(path), read_only=True)
+    except duckdb.Error as error:
+        raise ValueError(f"Could not open the database at {path}: {error}") from error
 
 
 def active_columns(plan: pd.DataFrame) -> pd.DataFrame:
     """Return the plan's active fields stored as columns, required or not."""
     return plan[(plan["location"] == "column") & (plan["status"] == "active")]
+
+
+def check_event_case(events: pd.DataFrame) -> None:
+    """Stop when events.csv lists two events DuckDB would read from one table, since its table names ignore case."""
+    clash = sorted(set(events.loc[events["event_name"].str.lower().duplicated(keep=False), "event_name"]))
+    if clash:
+        raise ValueError(
+            f"events.csv lists {', '.join(clash)}, which DuckDB reads from the same table, "
+            "since its table names ignore case. Keep one."
+        )
+
+
+def plan_spelling(daily: pd.DataFrame, events: pd.DataFrame) -> pd.DataFrame:
+    """Name each table's events as events.csv spells them: table names ignore case, so Purchase is the purchase table."""
+    spelling = {name.lower(): name for name in events["event_name"]}
+    return daily.assign(event_name=[spelling.get(table.lower(), table) for table in daily["event_name"]])
 
 
 def run_all_checks_duckdb() -> dict:
@@ -53,25 +80,37 @@ def run_all_checks_duckdb() -> dict:
     plan = load_field_plan()
     dependencies = load_dependencies()
     load_holidays()  # Used by the ticket descriptions, checked now so a bad calendar can't fail after the queries.
+    check_field_events(plan, events)
+    check_dependency_events(dependencies, events)
     check_locations(plan, "duckdb")
+    check_event_case(events)
     typed = active_columns(plan)
     fields = typed[typed["required"] == "yes"]
-    pairs = list(zip(fields["event_name"], fields["field_name"], strict=True))
-    with connect() as con:
-        daily = duck.daily_event_counts(con, start, end)
-        check_has_data(daily, start, end)
-        arrived = fields[fields["event_name"].isin(set(daily["event_name"]))]
-        arrived_pairs = list(zip(arrived["event_name"], arrived["field_name"], strict=True))
-        field_coverage = duck.field_coverage(con, pairs, start, end)
-        event_daily = duck.daily_coverage(con, arrived_pairs, start, end)
-        missing_pairs = [
-            duck.co_missing(con, event, event_rows["field_name"].tolist(), start, end)
-            for event, event_rows in arrived.groupby("event_name")
-            if len(event_rows) >= 2
-        ]
-        value_types = duck.value_types(
-            con, list(zip(typed["event_name"], typed["field_name"], typed["type"], strict=True)), start, end
-        )
+    try:
+        with connect() as con:
+            daily = plan_spelling(duck.daily_event_counts(con, start, end), events)
+            check_has_data(daily, start, end)
+            # Only tables with event rows in the dates are queried: a table without event_date (e.g. users)
+            # is not an event, and an event with no rows has nothing to measure.
+            observed = set(daily["event_name"])
+            arrived = fields[fields["event_name"].isin(observed)]
+            arrived_typed = typed[typed["event_name"].isin(observed)]
+            arrived_pairs = list(zip(arrived["event_name"], arrived["field_name"], strict=True))
+            field_coverage = duck.field_coverage(con, arrived_pairs, start, end)
+            event_daily = duck.daily_coverage(con, arrived_pairs, start, end)
+            missing_pairs = [
+                duck.co_missing(con, event, event_rows["field_name"].tolist(), start, end)
+                for event, event_rows in arrived.groupby("event_name")
+                if len(event_rows) >= 2
+            ]
+            value_types = duck.value_types(
+                con,
+                list(zip(arrived_typed["event_name"], arrived_typed["field_name"], arrived_typed["type"], strict=True)),
+                start,
+                end,
+            )
+    except duckdb.Error as error:
+        raise ValueError(f"DuckDB could not run the checks: {error}") from error
     co_missing = (
         pd.concat(missing_pairs, ignore_index=True) if missing_pairs else pd.DataFrame(columns=CO_MISSING_COLUMNS)
     )

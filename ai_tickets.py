@@ -210,6 +210,34 @@ def is_example_ticket(problem: str) -> bool:
     return "- shipping_tier (" in problem
 
 
+def replace_drafts(new_folder: Path) -> None:
+    """Put the drafts in new_folder in place of the old drafts, keeping the old drafts if anything fails.
+
+    The new drafts are copied next to the drafts folder, then the two folders are swapped by renaming,
+    so the drafts folder never holds a mix of old and new drafts. If the swap fails, the old folder is put back.
+    """
+    staging = OUTPUT_FOLDER.with_name(OUTPUT_FOLDER.name + ".new")
+    backup = OUTPUT_FOLDER.with_name(OUTPUT_FOLDER.name + ".old")
+    # A run stopped mid-swap leaves the old drafts in backup: put them back before anything else.
+    if backup.exists() and not OUTPUT_FOLDER.exists():
+        backup.rename(OUTPUT_FOLDER)
+    shutil.rmtree(staging, ignore_errors=True)
+    shutil.rmtree(backup, ignore_errors=True)
+    try:
+        shutil.copytree(new_folder, staging)
+        if OUTPUT_FOLDER.exists():
+            OUTPUT_FOLDER.rename(backup)
+        try:
+            staging.rename(OUTPUT_FOLDER)
+        except OSError:
+            if backup.exists():
+                backup.rename(OUTPUT_FOLDER)
+            raise
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    shutil.rmtree(backup, ignore_errors=True)
+
+
 def draft_all_tickets() -> None:
     """Run every check once and draft a ticket for every problem found, replacing the old drafts.
 
@@ -222,11 +250,7 @@ def draft_all_tickets() -> None:
         for check, problems in problems_by_check.items():
             skip = is_example_ticket if check == "field_gaps" else (lambda problem: False)
             save_drafts(problems, PREFIXES[check], skip=skip, folder=new_folder)
-        OUTPUT_FOLDER.mkdir(exist_ok=True)
-        for old in OUTPUT_FOLDER.glob("*.md"):
-            old.unlink()
-        for new in new_folder.glob("*.md"):
-            shutil.copy(new, OUTPUT_FOLDER)
+        replace_drafts(new_folder)
 
 
 if __name__ == "__main__":

@@ -931,3 +931,27 @@ def test_empty_results_carry_every_column_the_app_reads():
     assert list(find_dependency_breaks(daily, None).columns) == RESULT_COLUMNS["dependency_breaks"]
     assert list(find_coverage_drops(counts, []).columns) == RESULT_COLUMNS["coverage_drops"]
     assert list(find_coverage_shifts(counts, []).columns) == RESULT_COLUMNS["coverage_shifts"]
+
+
+def test_an_items_field_on_an_event_without_products_is_not_called_a_typo():
+    gaps = pd.DataFrame(
+        {
+            "event_name": ["add_to_cart"],
+            "field_name": ["item_id"],
+            "location": ["items"],
+            "coverage_rate": [0.0],
+            "measured_per": ["event"],
+            "never_seen": [True],
+        }
+    )
+    co_missing = pd.DataFrame(
+        columns=["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both", "total"]
+    )
+    drops = pd.DataFrame(columns=["event_name", "field_name", "event_date", "present", "total", "typical"])
+
+    problem = describe_field_gaps(gaps, {}, co_missing, drops)[0]
+
+    assert "- item_id (location: items, measured per event; used in: not listed, no products to measure)" in problem
+    assert "No add_to_cart record in the data period had any products" in problem
+    assert "never appeared" not in problem
+    assert "typo" not in problem

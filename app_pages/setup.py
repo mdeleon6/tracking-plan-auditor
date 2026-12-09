@@ -1,11 +1,12 @@
 """Choose the data source and tracking plan to audit."""
 
 from datetime import date, datetime
+from pathlib import Path
 
-import pandas as pd
 import streamlit as st
 
-from plan import PLAN_CHECKS, check_locations, plan_dir
+from build_sql import check_table
+from plan import PLAN_CHECKS, check_locations, plan_dir, read_plan_csv
 from run_checks import DEMO
 from settings import MIN_FRACTION, SETTINGS_PATH, load_settings, settings_text
 
@@ -13,6 +14,20 @@ from settings import MIN_FRACTION, SETTINGS_PATH, load_settings, settings_text
 def to_date(text: str) -> date:
     """Turn a GA4-style 20201101 date into a date the date picker understands."""
     return datetime.strptime(text, "%Y%m%d").date()
+
+
+def save_file(path: Path, content: str | bytes) -> None:
+    """Save text (with this system's line endings, as before) or an upload's bytes as written.
+
+    A failed save (e.g. the file is open in Excel, which locks it on Windows) is explained in the error.
+    """
+    try:
+        if isinstance(content, str):
+            path.write_text(content, encoding="utf-8")
+        else:
+            path.write_bytes(content)
+    except OSError as error:
+        raise OSError(f"{path.name} couldn't be saved: {error}. Close it in other programs and try again.") from error
 
 
 def forget_results() -> None:
@@ -36,7 +51,9 @@ except ValueError as error:
 with st.form("settings"):
     st.subheader("Data source")
     table = st.text_input(
-        "GA4 export table", value=settings["table"], help="End with events_* to read every daily table."
+        "GA4 export table",
+        value=settings["table"],
+        help="The dataset's daily tables, ending in *, e.g. project.dataset.events_*. The dates pick the days.",
     )
     billing_project = st.text_input(
         "Billing project", value=settings["billing_project"], help="The Google Cloud project charged for the queries."
@@ -111,26 +128,32 @@ if saved:
         st.error("Pick both a start and an end date.")
         st.stop()
     start, end = dates
-    SETTINGS_PATH.write_text(
-        settings_text(
-            settings
-            | {
-                "billing_project": billing_project.strip(),
-                "table": table.strip(),
-                "start_date": start.strftime("%Y%m%d"),
-                "end_date": end.strftime("%Y%m%d"),
-                "min_records_per_day": int(min_records),
-                "min_coverage": min_coverage,
-                "max_drop": max_drop,
-                "shift_window_days": int(shift_window_days),
-                "alpha": alpha,
-                "low_day_ratio": low_day_ratio,
-                "low_day_min_events": int(low_day_min_events),
-                "repeated_count_share": repeated_count_share,
-            }
-        ),
-        encoding="utf-8",
-    )
+    try:
+        if settings["source"] == "bigquery":
+            check_table(table.strip())
+        save_file(
+            SETTINGS_PATH,
+            settings_text(
+                settings
+                | {
+                    "billing_project": billing_project.strip(),
+                    "table": table.strip(),
+                    "start_date": start.strftime("%Y%m%d"),
+                    "end_date": end.strftime("%Y%m%d"),
+                    "min_records_per_day": int(min_records),
+                    "min_coverage": min_coverage,
+                    "max_drop": max_drop,
+                    "shift_window_days": int(shift_window_days),
+                    "alpha": alpha,
+                    "low_day_ratio": low_day_ratio,
+                    "low_day_min_events": int(low_day_min_events),
+                    "repeated_count_share": repeated_count_share,
+                }
+            ),
+        )
+    except (ValueError, OSError) as error:
+        st.error(str(error), icon=":material/error:")
+        st.stop()
     forget_results()
     st.success("Settings saved. Run the audit again on the Results page.")
 
@@ -147,11 +170,11 @@ for tab, file_name in zip(st.tabs(list(plan_files)), plan_files.values(), strict
         path = plan_dir() / file_name
         upload = None if DEMO else st.file_uploader(f"Replace {file_name}", type="csv", key=f"upload_{file_name}")
         if upload is not None:
-            # Read as text, so values like calendar dates are checked as written, not as numbers.
-            uploaded = pd.read_csv(upload, dtype=str)
             problem = None
-            # The same checks the audit runs when it reads the file, so a file the audit can't use is never saved.
+            # The file checks the audit runs when it reads the file, so a file the audit can't use is never saved.
             try:
+                # Read as text, so values like calendar dates are checked as written, not as numbers.
+                uploaded = read_plan_csv(upload, file_name, dtype=str)
                 PLAN_CHECKS[file_name](uploaded)
                 if file_name == "event_fields.csv":
                     check_locations(uploaded, load_settings()["source"])
@@ -160,10 +183,19 @@ for tab, file_name in zip(st.tabs(list(plan_files)), plan_files.values(), strict
             if problem:
                 st.error(problem, icon=":material/error:")
             elif st.button(f"Use the uploaded {file_name}", type="primary", key=f"use_{file_name}"):
-                path.write_bytes(upload.getvalue())
-                forget_results()
-                st.success(f"{file_name} replaced. Run the audit again on the Results page.")
+                try:
+                    save_file(path, upload.getvalue())
+                except OSError as error:
+                    st.error(str(error), icon=":material/error:")
+                else:
+                    forget_results()
+                    st.success(f"{file_name} replaced. Run the audit again on the Results page.")
         if path.exists():
-            st.dataframe(pd.read_csv(path), hide_index=True, alt=f"Tracking plan file {file_name}")
+            try:
+                saved_plan = read_plan_csv(path, file_name)
+            except (ValueError, OSError) as error:
+                st.error(str(error), icon=":material/error:")
+            else:
+                st.dataframe(saved_plan, hide_index=True, alt=f"Tracking plan file {file_name}")
         else:
             st.info(f"No {file_name} yet.")

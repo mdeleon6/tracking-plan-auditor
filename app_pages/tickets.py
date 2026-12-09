@@ -42,7 +42,7 @@ if "results" not in st.session_state:
 
 try:
     problems = describe_all(st.session_state["results"])
-except ValueError as error:
+except (ValueError, OSError) as error:
     st.error(str(error), icon=":material/error:")
     st.stop()
 check = st.segmented_control("Check", list(LABELS), format_func=LABELS.get, default="events", required=True)

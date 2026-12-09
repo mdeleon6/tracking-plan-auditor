@@ -33,6 +33,8 @@ from checks import (
 )
 from plan import (
     SOURCE_LOCATIONS,
+    check_dependency_events,
+    check_field_events,
     check_ga4_columns,
     check_locations,
     load_dependencies,
@@ -57,15 +59,21 @@ def query(name: str) -> pd.DataFrame:
     return run_query(load_sql(QUERIES / name))
 
 
-def ga4_schema(settings: dict) -> dict[str, str]:
-    """Return each column path in the export tables being audited (e.g. geo.country) with its BigQuery type."""
+def ga4_schema(settings: dict) -> dict[str, set[str]]:
+    """Return each column path the audit's scans can read (e.g. geo.country), in lower case, with its BigQuery types.
+
+    A column can have more than one type when the export changed it within the dates, so every type is kept.
+    """
     columns = run_query(ga4_schema_sql(settings["table"], settings["start_date"], settings["end_date"]))
-    if columns.empty:
+    if not columns["in_range"].any():
         raise ValueError(
             f"No tables match {settings['table']} between {settings['start_date']} and {settings['end_date']}. "
             "Check the table and the dates in Setup."
         )
-    return dict(zip(columns["field_path"], columns["data_type"], strict=True))
+    schema: dict[str, set[str]] = {}
+    for path, data_type in zip(columns["field_path"], columns["data_type"], strict=True):
+        schema.setdefault(path.lower(), set()).add(data_type)
+    return schema
 
 
 def daily_event_counts() -> pd.DataFrame:
@@ -184,6 +192,8 @@ def run_all_checks() -> dict:
     plan = load_field_plan()
     dependencies = load_dependencies()
     load_holidays()  # Used by the ticket descriptions, checked now so a bad calendar can't fail after the queries.
+    check_field_events(plan, events)
+    check_dependency_events(dependencies, events)
     check_locations(plan, "bigquery")
     check_ga4_columns(plan, ga4_schema(settings))
     daily = daily_event_counts()
