@@ -87,17 +87,11 @@ def test_settings_saved_with_results(results):
     assert results["settings"]["min_coverage"] == 0.99
 
 
-def test_checks_use_the_thresholds_in_settings(results, monkeypatch):
-    monkeypatch.setattr(run_duck, "load_settings", lambda: results["settings"] | {"min_coverage": 0.01})
+def test_checks_and_descriptions_use_the_thresholds_in_settings(results, monkeypatch):
+    monkeypatch.setattr(run_duck, "load_settings", lambda: results["settings"] | {"min_coverage": 0.95})
 
-    lenient = run_duck.run_all_checks_duckdb()
+    looser = run_duck.run_all_checks_duckdb()
+    text = "\n".join(describe_all(looser)["field_gaps"])
 
-    assert len(lenient["field_gaps"]) < len(results["field_gaps"])
-
-
-def test_descriptions_use_the_saved_thresholds(results):
-    changed = results | {"settings": results["settings"] | {"min_coverage": 0.95}}
-
-    text = "\n".join(describe_all(changed)["field_gaps"])
-
+    assert list(looser["field_gaps"]["field_name"]) == ["shipping_tier"]
     assert "below 0.95" in text

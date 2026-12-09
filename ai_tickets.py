@@ -20,6 +20,7 @@ from describe import (
 )
 from plan import load_event_severities, load_event_uses, load_field_uses, load_holidays
 from run_checks import run_all_checks
+from settings import run_settings
 
 SYSTEM_PROMPT = """
 You write data quality tickets from the results of automated tracking checks. The checks have already run and detected the problem. You do not run anything and you cannot see the underlying data, so you only know what is in the input.
@@ -111,7 +112,7 @@ def data_period(settings: dict) -> str:
 
 def describe_all(results: dict) -> dict[str, list[str]]:
     """Turn every check's results into problem descriptions, grouped by check, using the settings the checks ran with."""
-    settings = results["settings"]
+    settings = run_settings(results)
     severities = load_event_severities()
     event_uses = load_event_uses()
     field_uses = load_field_uses()
@@ -134,7 +135,8 @@ def describe_all(results: dict) -> dict[str, list[str]]:
         ),
         "dependency_breaks": describe_dependency_breaks(results["dependency_breaks"], event_uses, period),
         "repeated_item_counts": describe_repeated_item_counts(
-            results["repeated_item_counts"], event_uses, results["item_count_events_checked"], period,
+            results["repeated_item_counts"], event_uses, results["item_count_events_checked"],
+            period, min_share=settings["repeated_count_share"],
         ),
     }
 

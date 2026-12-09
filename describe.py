@@ -236,12 +236,12 @@ def describe_dependency_breaks(breaks: pd.DataFrame, uses: dict[str, str], perio
     return problems
 
 
-def describe_repeated_item_counts(repeated: pd.DataFrame, uses: dict[str, str], checked: set[str], period: str) -> list[str]:
-    """Write one problem description for events where most records carry the same number of products."""
+def describe_repeated_item_counts(repeated: pd.DataFrame, uses: dict[str, str], checked: set[str], period: str, min_share: float = 0.5) -> list[str]:
+    """Write one problem description for events where many records carry the same number of products, above 1."""
     if repeated.empty:
         return []
     lines = [
-        "Check: repeated product counts. An event is flagged when most of its records with products carry the same number of products, above 1.",
+        f"Check: repeated product counts. An event is flagged when at least {min_share * 100:g}% of its records with products carry the same number of products, above 1.",
         f"Data period: {period}.",
         "The tracking plan does not say how many products each event should carry.",
     ]

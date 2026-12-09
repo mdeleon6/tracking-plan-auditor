@@ -6,7 +6,7 @@ import streamlit as st
 
 from plan import plan_dir
 from run_checks import DEMO
-from settings import SETTINGS_PATH, load_settings, settings_text
+from settings import MIN_FRACTION, SETTINGS_PATH, load_settings, settings_text
 
 REQUIRED_COLUMNS = {
     "events.csv": {"event_name", "status", "severity_if_missing", "used_in"},
@@ -31,7 +31,11 @@ def forget_results() -> None:
 st.title("Setup")
 if DEMO:
     st.info("Demo: settings and the tracking plan are read-only. Clone the repo to audit your own GA4 export.", icon=":material/lock:")
-settings = load_settings()
+try:
+    settings = load_settings()
+except ValueError as error:
+    st.error(f"{error} Fix it in settings.toml, then reload this page.", icon=":material/error:")
+    st.stop()
 
 with st.form("settings"):
     st.subheader("Data source")
@@ -40,13 +44,13 @@ with st.form("settings"):
     dates = st.date_input("Dates to audit", value=(to_date(settings["start_date"]), to_date(settings["end_date"])))
     min_records = st.number_input("Skip days with fewer records than", min_value=1, value=settings["min_records_per_day"])
     with st.expander("Check thresholds", icon=":material/tune:"):
-        min_coverage = st.number_input("Required field coverage", min_value=0.01, max_value=1.0, step=0.01, format="%.2f", value=float(settings["min_coverage"]), help="Required fields must be present on at least this share of their events or products. 0.99 = 99%.")
-        max_drop = st.number_input("Coverage drop to flag", min_value=0.01, max_value=1.0, step=0.01, format="%.2f", value=float(settings["max_drop"]), help="How far a day's coverage must fall below normal to be flagged. 0.10 = 10 percentage points.")
+        min_coverage = st.number_input("Required field coverage", min_value=MIN_FRACTION, max_value=1.0, step=0.01, format="%.4f", value=float(settings["min_coverage"]), help="Required fields must be present on at least this share of their events or products. 0.99 = 99%.")
+        max_drop = st.number_input("Coverage drop to flag", min_value=MIN_FRACTION, max_value=1.0, step=0.01, format="%.4f", value=float(settings["max_drop"]), help="How far a day's coverage must fall below normal to be flagged. 0.10 = 10 percentage points.")
         shift_window_days = st.number_input("Days of history for lasting drops", min_value=1, value=int(settings["shift_window_days"]), help="Each day is compared with this many previous days combined.")
-        alpha = st.number_input("Chance level (alpha)", min_value=0.01, max_value=0.5, step=0.01, format="%.2f", value=float(settings["alpha"]), help="Lower means only stronger evidence is flagged.")
-        low_day_ratio = st.number_input("Low day ratio", min_value=0.01, max_value=1.0, step=0.01, format="%.2f", value=float(settings["low_day_ratio"]), help="A day is low when an event is below this share of its typical count for that weekday.")
+        alpha = st.number_input("Chance level (alpha)", min_value=MIN_FRACTION, max_value=1.0, step=0.01, format="%.4f", value=float(settings["alpha"]), help="Lower means only stronger evidence is flagged.")
+        low_day_ratio = st.number_input("Low day ratio", min_value=MIN_FRACTION, max_value=1.0, step=0.01, format="%.4f", value=float(settings["low_day_ratio"]), help="A day is low when an event is below this share of its typical count for that weekday.")
         low_day_min_events = st.number_input("Events low together for one ticket", min_value=1, value=int(settings["low_day_min_events"]), help="Low days are grouped into one ticket when at least this many events are low on the same day.")
-        repeated_count_share = st.number_input("Repeated product count share", min_value=0.01, max_value=1.0, step=0.01, format="%.2f", value=float(settings["repeated_count_share"]), help="Flag an event when at least this share of its records carry the same product count above 1.")
+        repeated_count_share = st.number_input("Repeated product count share", min_value=MIN_FRACTION, max_value=1.0, step=0.01, format="%.4f", value=float(settings["repeated_count_share"]), help="Flag an event when at least this share of its records carry the same product count above 1.")
     saved = st.form_submit_button("Save settings", type="primary", icon=":material/save:", disabled=DEMO)
 
 

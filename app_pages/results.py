@@ -3,6 +3,7 @@ import pandas as pd
 import streamlit as st
 
 from run_checks import DEMO, load_snapshot, run_all_checks
+from settings import run_settings
 
 
 @st.cache_data(ttl="1h", show_spinner="Running the checks in BigQuery...")
@@ -34,6 +35,11 @@ if "results" not in st.session_state:
     st.stop()
 
 results = st.session_state["results"]
+try:
+    settings = run_settings(results)
+except ValueError as error:
+    st.error(str(error), icon=":material/error:")
+    st.stop()
 with st.container(horizontal=True):
     st.metric("Field gaps", len(results["field_gaps"]), border=True)
     st.metric("Type mismatch days", len(results["type_mismatches"]), border=True)
@@ -54,12 +60,12 @@ with events:
                 names = sorted(results["events"][key])
                 st.markdown("\n".join(f"- `{name}`" for name in names) or "None")
 with fields:
-    coverage = round(results["settings"]["min_coverage"] * 100)
-    st.subheader(f"Required fields below {coverage}%")
+    min_coverage = f"{settings['min_coverage'] * 100:g}"
+    st.subheader(f"Required fields below {min_coverage}%")
     st.dataframe(
         results["field_gaps"],
         hide_index=True,
-        alt=f"Required fields below {coverage}% coverage",
+        alt=f"Required fields below {min_coverage}% coverage",
         column_config={
             "event_name": "Event",
             "field_name": "Field",
@@ -104,11 +110,12 @@ with coverage:
             "typical": st.column_config.NumberColumn("Usual coverage", **percent),
         },
     )
-    st.subheader(f"Days far below the previous {results['settings']['shift_window_days']} days")
+    window = settings["shift_window_days"]
+    st.subheader(f"Days far below the previous {window} days")
     st.dataframe(
         with_dates(results["coverage_shifts"]),
         hide_index=True,
-        alt="Days far below the week before",
+        alt=f"Days far below the previous {window} days",
         column_order=["event_date", "event_name", "field_name", "present", "total", "before", "coverage", "after"],
         column_config={
             "event_date": st.column_config.DateColumn("Date", format="MMM D, YYYY"),
@@ -178,7 +185,8 @@ with rules:
             "reason": "Why",
         },
     )
-    st.subheader("Events where most records carry the same product count")
+    share = f"{settings['repeated_count_share'] * 100:g}"
+    st.subheader(f"Events where at least {share}% of records carry the same product count")
     not_run = results.get("not_run", {})
     if "repeated_item_counts" in not_run:
         st.info(f"Not run on this data: {not_run['repeated_item_counts']}", icon=":material/info:")
@@ -186,7 +194,7 @@ with rules:
         st.dataframe(
             results["repeated_item_counts"],
             hide_index=True,
-            alt="Events where most records carry the same product count",
+            alt=f"Events where at least {share}% of records carry the same product count",
             column_order=["event_name", "items_in_event", "events", "total", "share", "max_items"],
             column_config={
                 "event_name": "Event",

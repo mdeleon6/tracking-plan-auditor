@@ -63,12 +63,36 @@ repeated_count_share = {repeated_count_share}
 TEXT_SETTINGS = ("billing_project", "table", "start_date", "end_date", "plan_dir", "source", "database")
 FRACTION_SETTINGS = ("min_coverage", "max_drop", "alpha", "low_day_ratio", "repeated_count_share")
 COUNT_SETTINGS = ("min_records_per_day", "shift_window_days", "low_day_min_events")
+# Smallest share a threshold can be set to; settings_text keeps 4 decimals, so anything smaller would save as 0.
+MIN_FRACTION = 0.0001
+THRESHOLD_SETTINGS = ("min_coverage", "max_drop", "shift_window_days", "alpha", "low_day_ratio", "low_day_min_events", "repeated_count_share")
+
+
+def run_settings(results: dict) -> dict:
+    """Return the settings a run used. Runs saved before settings were stored used the default thresholds, and the dates in settings.toml."""
+    if "settings" in results:
+        return results["settings"]
+    return load_settings() | {key: DEFAULTS[key] for key in THRESHOLD_SETTINGS}
+
+
+def check_thresholds(values: dict) -> None:
+    """Stop with a clear message when a threshold in settings.toml is the wrong type or out of range."""
+    for key in FRACTION_SETTINGS:
+        value = values[key]
+        if isinstance(value, bool) or not isinstance(value, int | float) or not MIN_FRACTION <= value <= 1:
+            raise ValueError(f"{key} in settings.toml must be a number from {MIN_FRACTION} to 1 (0.99 = 99%), not {value!r}.")
+    for key in COUNT_SETTINGS:
+        value = values[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{key} in settings.toml must be a whole number of 1 or more, not {value!r}.")
 
 
 def load_settings() -> dict:
-    """Read the settings, filling in defaults for any setting the file lacks."""
+    """Read the settings, filling in defaults for any setting the file lacks, and check the thresholds."""
     with open(SETTINGS_PATH, "rb") as f:
-        return DEFAULTS | tomllib.load(f)
+        values = DEFAULTS | tomllib.load(f)
+    check_thresholds(values)
+    return values
 
 
 def toml_text(value: str) -> str:
