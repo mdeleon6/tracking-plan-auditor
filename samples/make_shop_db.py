@@ -1,4 +1,5 @@
 """Build a made-up shop database, one table per event, with planted tracking bugs."""
+
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -22,7 +23,6 @@ BASE_VOLUME = {
     "checkout_progress": 20,
     "debug_click": 10,
 }
-
 
 
 PAGES = ["/", "/shop", "/product", "/cart", "/checkout"]
@@ -54,10 +54,12 @@ def event_rows(counts: pd.DataFrame, event: str, rng: np.random.Generator) -> pd
     """Return one row per time the event fired, with its date and a made-up user."""
     one_event = counts[counts["event_name"] == event]
     dates = one_event["event_date"].repeat(one_event["event_count"])
-    return pd.DataFrame({
-        "event_date": dates.to_numpy(),
-        "user_id": rng.integers(1, 5000, size=len(dates)),
-    })
+    return pd.DataFrame(
+        {
+            "event_date": dates.to_numpy(),
+            "user_id": rng.integers(1, 5000, size=len(dates)),
+        }
+    )
 
 
 def add_purchase_fields(rows: pd.DataFrame, rng: np.random.Generator) -> pd.DataFrame:
@@ -68,6 +70,7 @@ def add_purchase_fields(rows: pd.DataFrame, rng: np.random.Generator) -> pd.Data
     result["currency"] = "CAD"
     result["shipping_tier"] = rng.choice(["standard", "express"], size=len(result))
     return result
+
 
 def add_page_fields(rows: pd.DataFrame, rng: np.random.Generator) -> pd.DataFrame:
     """Fill in the page_view field: which page was viewed."""

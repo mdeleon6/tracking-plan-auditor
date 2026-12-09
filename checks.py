@@ -1,4 +1,5 @@
 """The checks themselves: pure functions on data that is already loaded. No BigQuery here."""
+
 import pandas as pd
 from scipy.stats import binom, hypergeom
 
@@ -107,7 +108,9 @@ def find_coverage_shifts(
         checked = daily[(daily["total"] >= min_records) & daily["before"].notna()]
         tests += len(checked)
         checked = checked.assign(chance=binom.cdf(checked["present"], checked["total"], checked["before"]))
-        shifts.append(checked[checked["coverage"] < checked["before"] - max_drop].assign(event_name=event, field_name=field))
+        shifts.append(
+            checked[checked["coverage"] < checked["before"] - max_drop].assign(event_name=event, field_name=field)
+        )
     shifts = pd.concat(shifts, ignore_index=True)
     return shifts[shifts["chance"] < alpha / max(tests, 1)]
 

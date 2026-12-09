@@ -1,4 +1,5 @@
 """Read the settings and run SQL in BigQuery."""
+
 from pathlib import Path
 
 import pandas as pd

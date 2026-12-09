@@ -1,4 +1,5 @@
 """Write SQL from the tracking plan. Pure functions: no BigQuery here."""
+
 from itertools import combinations
 
 
@@ -36,8 +37,7 @@ def daily_coverage_sql(fields: list[tuple[str, str, str, str]]) -> str:
 def co_missing_sql(event: str, fields: list[tuple[str, str, str]]) -> str:
     """Write SQL counting events missing each pair of fields, alone and together. Fields are (location, field_name, type)."""
     flags = ", ".join(
-        f"NOT {field_present(location, field, field_type)} AS {field}"
-        for location, field, field_type in fields
+        f"NOT {field_present(location, field, field_type)} AS {field}" for location, field, field_type in fields
     )
     blocks = [
         f"SELECT '{event}' AS event_name, '{a}' AS field_a, '{b}' AS field_b, "
@@ -61,8 +61,7 @@ def items_coverage_per_product_sql(fields: list[tuple[str, str]]) -> str:
     ]
     return (
         "WITH item_rows AS (SELECT event_name, item FROM `{table}`, UNNEST(items) AS item "
-        "WHERE _TABLE_SUFFIX BETWEEN '{start_date}' AND '{end_date}')\n"
-        + "\nUNION ALL\n".join(blocks)
+        "WHERE _TABLE_SUFFIX BETWEEN '{start_date}' AND '{end_date}')\n" + "\nUNION ALL\n".join(blocks)
     )
 
 

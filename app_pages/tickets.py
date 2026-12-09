@@ -1,4 +1,5 @@
 """Review the ticket drafts Claude writes from the results."""
+
 import re
 
 import streamlit as st
@@ -68,7 +69,11 @@ for number, problem in enumerate(problems[check], start=1):
                 else:
                     st.badge("Severity missing", icon=":material/error:", color="red")
                 if unsupported:
-                    st.badge(f"Check these numbers: {', '.join(sorted(unsupported))}", icon=":material/warning:", color="orange")
+                    st.badge(
+                        f"Check these numbers: {', '.join(sorted(unsupported))}",
+                        icon=":material/warning:",
+                        color="orange",
+                    )
                 else:
                     st.badge("Every number is in the check results", icon=":material/check:", color="green")
             with st.container(border=True):
@@ -81,4 +86,3 @@ for number, problem in enumerate(problems[check], start=1):
                 icon=":material/download:",
                 key=f"download_{key}",
             )
-

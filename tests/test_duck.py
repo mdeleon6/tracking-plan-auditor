@@ -47,13 +47,20 @@ def test_value_types_catch_text_in_number_fields_and_numbers_in_text_fields():
         "(DATE '2026-01-05', '12.50', 1001, '00042'), (DATE '2026-01-05', 'N/A', 1002, 'T7'), (DATE '2026-01-05', NULL, 1003, '')) "
         "AS t(event_date, price, transaction_id, order_ref)"
     )
-    plan = pd.DataFrame({
-        "event_name": ["purchase"] * 3,
-        "field_name": ["price", "transaction_id", "order_ref"],
-        "type": ["number", "string", "string"],
-    })
+    plan = pd.DataFrame(
+        {
+            "event_name": ["purchase"] * 3,
+            "field_name": ["price", "transaction_id", "order_ref"],
+            "type": ["number", "string", "string"],
+        }
+    )
 
-    counts = duck.value_types(con, list(zip(plan["event_name"], plan["field_name"], plan["type"], strict=True)), "20260101", "20260131")
+    counts = duck.value_types(
+        con, list(zip(plan["event_name"], plan["field_name"], plan["type"], strict=True)), "20260101", "20260131"
+    )
     mismatches = find_type_mismatches(counts, plan)
 
-    assert dict(zip(mismatches["field_name"], mismatches["wrong_type"], strict=True)) == {"price": 1, "transaction_id": 3}
+    assert dict(zip(mismatches["field_name"], mismatches["wrong_type"], strict=True)) == {
+        "price": 1,
+        "transaction_id": 3,
+    }

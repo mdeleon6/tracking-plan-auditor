@@ -1,4 +1,5 @@
 """Show the results of every check."""
+
 import pandas as pd
 import streamlit as st
 
@@ -89,7 +90,11 @@ with fields:
             "missing_b": st.column_config.NumberColumn("Missing B"),
             "missing_both": st.column_config.NumberColumn("Missing both"),
             "expected": st.column_config.NumberColumn("Expected by chance", format="%.1f"),
-            "chance": st.column_config.NumberColumn("Chance", format="%.1e", help="How likely this many shared gaps are if the two fields went missing independently."),
+            "chance": st.column_config.NumberColumn(
+                "Chance",
+                format="%.1e",
+                help="How likely this many shared gaps are if the two fields went missing independently.",
+            ),
         },
     )
 with coverage:
@@ -156,7 +161,17 @@ with types:
         with_dates(results["type_mismatches"]),
         hide_index=True,
         alt="Days with values of the wrong type",
-        column_order=["event_date", "event_name", "field_name", "type", "wrong_type", "total", "text_values", "number_values", "empty_values"],
+        column_order=[
+            "event_date",
+            "event_name",
+            "field_name",
+            "type",
+            "wrong_type",
+            "total",
+            "text_values",
+            "number_values",
+            "empty_values",
+        ],
         column_config={
             "event_date": st.column_config.DateColumn("Date", format="MMM D, YYYY"),
             "event_name": "Event",

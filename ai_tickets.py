@@ -1,4 +1,5 @@
 """Draft tickets with Claude from the problem descriptions, and check the numbers in each draft."""
+
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -58,8 +59,7 @@ def draft_ticket(problem: str) -> str:
     example_path = Path(__file__).parent / "findings" / "003-purchase-missing-shipping-tier.md"
     example = example_path.read_text(encoding="utf-8")
     user_message = (
-        f"<example_ticket>\n{example}\n</example_ticket>\n\n"
-        f"<detected_problem>\n{problem}\n</detected_problem>"
+        f"<example_ticket>\n{example}\n</example_ticket>\n\n<detected_problem>\n{problem}\n</detected_problem>"
     )
 
     response = client.beta.messages.create(
@@ -124,26 +124,54 @@ def describe_all(results: dict) -> dict[str, list[str]]:
     return {
         "events": describe_event_audit(results["events"], severities, event_uses, period),
         "field_gaps": describe_field_gaps(
-            results["field_gaps"], field_uses, results["co_missing"],
-            results["coverage_drops"], results["coverage_shifts"], period,
-            min_coverage=settings["min_coverage"], max_drop=settings["max_drop"], window=settings["shift_window_days"],
+            results["field_gaps"],
+            field_uses,
+            results["co_missing"],
+            results["coverage_drops"],
+            results["coverage_shifts"],
+            period,
+            min_coverage=settings["min_coverage"],
+            max_drop=settings["max_drop"],
+            window=settings["shift_window_days"],
         ),
         "type_mismatches": describe_type_mismatches(results["type_mismatches"], field_uses, period),
-        "missing_days": describe_missing_days(results["missing_days"], results["daily_event_counts"], severities, event_uses),
+        "missing_days": describe_missing_days(
+            results["missing_days"], results["daily_event_counts"], severities, event_uses
+        ),
         "low_days": (
-            describe_low_days_together(together, severities, holidays, event_uses, min_events=settings["low_day_min_events"], min_ratio=min_ratio)
-            + describe_low_days_by_event(separate, together, results["missing_days"], severities, holidays, event_uses, min_ratio=min_ratio)
+            describe_low_days_together(
+                together,
+                severities,
+                holidays,
+                event_uses,
+                min_events=settings["low_day_min_events"],
+                min_ratio=min_ratio,
+            )
+            + describe_low_days_by_event(
+                separate, together, results["missing_days"], severities, holidays, event_uses, min_ratio=min_ratio
+            )
         ),
         "dependency_breaks": describe_dependency_breaks(results["dependency_breaks"], event_uses, period),
         "coverage_dips": describe_coverage_dips(
-            results["field_gaps"], field_uses, results["co_missing"], results["coverage_drops"], results["coverage_shifts"], period,
-            min_coverage=settings["min_coverage"], max_drop=settings["max_drop"], window=settings["shift_window_days"],
+            results["field_gaps"],
+            field_uses,
+            results["co_missing"],
+            results["coverage_drops"],
+            results["coverage_shifts"],
+            period,
+            min_coverage=settings["min_coverage"],
+            max_drop=settings["max_drop"],
+            window=settings["shift_window_days"],
         ),
         "repeated_item_counts": describe_repeated_item_counts(
-            results["repeated_item_counts"], event_uses, results["item_count_events_checked"],
-            period, min_share=settings["repeated_count_share"],
+            results["repeated_item_counts"],
+            event_uses,
+            results["item_count_events_checked"],
+            period,
+            min_share=settings["repeated_count_share"],
         ),
     }
+
 
 PREFIXES = {
     "events": "draft_events_",
@@ -169,7 +197,6 @@ def draft_all_tickets() -> None:
     for check, problems in describe_all(run_all_checks()).items():
         skip = is_example_ticket if check == "field_gaps" else (lambda problem: False)
         save_drafts(problems, PREFIXES[check], skip=skip)
-
 
 
 if __name__ == "__main__":

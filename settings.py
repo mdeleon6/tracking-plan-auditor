@@ -1,4 +1,5 @@
 """Read and write settings.toml, which says where the auditor reads data from. No BigQuery here, so any module can use it."""
+
 import tomllib
 from pathlib import Path
 
@@ -65,7 +66,15 @@ FRACTION_SETTINGS = ("min_coverage", "max_drop", "alpha", "low_day_ratio", "repe
 COUNT_SETTINGS = ("min_records_per_day", "shift_window_days", "low_day_min_events")
 # Smallest share a threshold can be set to; settings_text keeps 4 decimals, so anything smaller would save as 0.
 MIN_FRACTION = 0.0001
-THRESHOLD_SETTINGS = ("min_coverage", "max_drop", "shift_window_days", "alpha", "low_day_ratio", "low_day_min_events", "repeated_count_share")
+THRESHOLD_SETTINGS = (
+    "min_coverage",
+    "max_drop",
+    "shift_window_days",
+    "alpha",
+    "low_day_ratio",
+    "low_day_min_events",
+    "repeated_count_share",
+)
 
 
 def run_settings(results: dict) -> dict:
@@ -80,7 +89,9 @@ def check_thresholds(values: dict) -> None:
     for key in FRACTION_SETTINGS:
         value = values[key]
         if isinstance(value, bool) or not isinstance(value, int | float) or not MIN_FRACTION <= value <= 1:
-            raise ValueError(f"{key} in settings.toml must be a number from {MIN_FRACTION} to 1 (0.99 = 99%), not {value!r}.")
+            raise ValueError(
+                f"{key} in settings.toml must be a number from {MIN_FRACTION} to 1 (0.99 = 99%), not {value!r}."
+            )
     for key in COUNT_SETTINGS:
         value = values[key]
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:

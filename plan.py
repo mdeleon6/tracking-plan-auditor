@@ -1,4 +1,5 @@
 """Read the tracking plan files from the folder set in settings.toml."""
+
 from pathlib import Path
 
 import pandas as pd

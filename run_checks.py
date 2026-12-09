@@ -1,4 +1,5 @@
 """Run the checks against BigQuery. This is the only part that reads the data, so a new data source replaces this file."""
+
 import os
 import pickle
 import sys
@@ -55,8 +56,10 @@ def run_event_check() -> dict[str, set[str]]:
 def items_coverage(plan: pd.DataFrame, measured_per: str) -> pd.DataFrame:
     """Measure the plan's required items fields, either per product or per event."""
     rows = plan[
-        (plan["location"] == "items") & (plan["required"] == "yes")
-        & (plan["status"] == "active") & (plan["measured_per"] == measured_per)
+        (plan["location"] == "items")
+        & (plan["required"] == "yes")
+        & (plan["status"] == "active")
+        & (plan["measured_per"] == measured_per)
     ]
     fields = sorted(set(zip(rows["field_name"], rows["type"], strict=True)))
     if not fields:
@@ -68,13 +71,15 @@ def items_coverage(plan: pd.DataFrame, measured_per: str) -> pd.DataFrame:
 def run_field_check(observed: set[str], settings: dict) -> pd.DataFrame:
     """Compare the field plan with field coverage in BigQuery, for the events that arrived."""
     plan = load_field_plan()
-    coverage = pd.concat([
-        query("event_params_coverage.sql").assign(measured_per="event"),
-        items_coverage(plan, "product"),
-        query("ecommerce_coverage.sql").assign(measured_per="event"),
-        items_coverage(plan, "event"),
-        query("country_device_platform_coverage.sql").assign(measured_per="event"),
-    ])
+    coverage = pd.concat(
+        [
+            query("event_params_coverage.sql").assign(measured_per="event"),
+            items_coverage(plan, "product"),
+            query("ecommerce_coverage.sql").assign(measured_per="event"),
+            items_coverage(plan, "event"),
+            query("country_device_platform_coverage.sql").assign(measured_per="event"),
+        ]
+    )
     required = plan[
         (plan["required"] == "yes")
         & (plan["location"].isin(["event_params", "items", "ecommerce", "geo", "device", "top_level"]))
@@ -87,8 +92,10 @@ def per_event_fields() -> pd.DataFrame:
     """Return the plan's required, active fields measured per event, for every event."""
     plan = load_field_plan()
     return plan[
-        (plan["required"] == "yes") & (plan["status"] == "active")
-        & (plan["measured_per"] == "event") & (plan["location"].isin(["event_params", "ecommerce", "items"]))
+        (plan["required"] == "yes")
+        & (plan["status"] == "active")
+        & (plan["measured_per"] == "event")
+        & (plan["location"].isin(["event_params", "ecommerce", "items"]))
     ]
 
 
@@ -154,12 +161,19 @@ def run_all_checks() -> dict:
         "field_gaps": run_field_check(observed, settings),
         "co_missing": find_linked_gaps(run_co_missing_check(rows), totals, alpha=settings["alpha"]),
         "coverage_drops": find_coverage_drops(
-            counts, pairs, max_drop=settings["max_drop"],
-            min_records=settings["min_records_per_day"], alpha=settings["alpha"],
+            counts,
+            pairs,
+            max_drop=settings["max_drop"],
+            min_records=settings["min_records_per_day"],
+            alpha=settings["alpha"],
         ),
         "coverage_shifts": find_coverage_shifts(
-            counts, pairs, window=settings["shift_window_days"], max_drop=settings["max_drop"],
-            min_records=settings["min_records_per_day"], alpha=settings["alpha"],
+            counts,
+            pairs,
+            window=settings["shift_window_days"],
+            max_drop=settings["max_drop"],
+            min_records=settings["min_records_per_day"],
+            alpha=settings["alpha"],
         ),
         "type_mismatches": run_type_check(),
         "dependency_breaks": run_dependency_check(daily, settings),

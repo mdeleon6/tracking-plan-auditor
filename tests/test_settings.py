@@ -29,7 +29,9 @@ def test_saved_settings_read_back_unchanged_with_windows_paths_and_quotes():
 
 
 def test_saving_the_repo_settings_reproduces_the_file():
-    assert settings.settings_text(settings.load_settings()) == settings.SETTINGS_PATH.read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert settings.settings_text(settings.load_settings()) == settings.SETTINGS_PATH.read_text(
+        encoding="utf-8"
+    ).replace("\r\n", "\n")
 
 
 def test_plan_folder_follows_the_settings_file(tmp_path, monkeypatch):
@@ -48,8 +50,12 @@ def test_plan_folder_can_be_overridden(tmp_path, monkeypatch):
 
 def test_changed_thresholds_save_and_read_back_rounded():
     values = settings.DEFAULTS | {
-        "billing_project": "p", "table": "t", "start_date": "20201101", "end_date": "20210131",
-        "alpha": 0.1 + 0.2, "shift_window_days": 14,
+        "billing_project": "p",
+        "table": "t",
+        "start_date": "20201101",
+        "end_date": "20210131",
+        "alpha": 0.1 + 0.2,
+        "shift_window_days": 14,
     }
 
     loaded = tomllib.loads(settings.settings_text(values))

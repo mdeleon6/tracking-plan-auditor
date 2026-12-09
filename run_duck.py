@@ -1,4 +1,5 @@
 """Run the checks on a DuckDB database with one table per event, the same way run_checks.py does on BigQuery."""
+
 from pathlib import Path
 
 import duckdb
@@ -68,22 +69,44 @@ def run_all_checks_duckdb() -> dict:
             for event, event_rows in arrived.groupby("event_name")
             if len(event_rows) >= 2
         ]
-        value_types = duck.value_types(con, list(zip(typed["event_name"], typed["field_name"], typed["type"], strict=True)), start, end)
+        value_types = duck.value_types(
+            con, list(zip(typed["event_name"], typed["field_name"], typed["type"], strict=True)), start, end
+        )
     co_missing_columns = ["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both"]
-    co_missing = pd.concat(missing_pairs, ignore_index=True) if missing_pairs else pd.DataFrame(columns=co_missing_columns)
+    co_missing = (
+        pd.concat(missing_pairs, ignore_index=True) if missing_pairs else pd.DataFrame(columns=co_missing_columns)
+    )
     totals = daily.groupby("event_name")["event_count"].sum().astype(int).to_dict()
     dependencies = load_dependencies()
     return {
         "events": audit_events(load_events_plan(), set(daily["event_name"])),
-        "field_gaps": find_field_gaps(fields[["event_name", "field_name", "location", "measured_per"]], field_coverage, min_coverage=settings["min_coverage"], observed=set(daily["event_name"])),
+        "field_gaps": find_field_gaps(
+            fields[["event_name", "field_name", "location", "measured_per"]],
+            field_coverage,
+            min_coverage=settings["min_coverage"],
+            observed=set(daily["event_name"]),
+        ),
         "co_missing": find_linked_gaps(co_missing, totals, alpha=settings["alpha"]),
-        "coverage_drops": find_coverage_drops(event_daily, arrived_pairs, max_drop=settings["max_drop"], min_records=min_records, alpha=settings["alpha"]),
-        "coverage_shifts": find_coverage_shifts(event_daily, arrived_pairs, window=settings["shift_window_days"], max_drop=settings["max_drop"], min_records=min_records, alpha=settings["alpha"]),
+        "coverage_drops": find_coverage_drops(
+            event_daily, arrived_pairs, max_drop=settings["max_drop"], min_records=min_records, alpha=settings["alpha"]
+        ),
+        "coverage_shifts": find_coverage_shifts(
+            event_daily,
+            arrived_pairs,
+            window=settings["shift_window_days"],
+            max_drop=settings["max_drop"],
+            min_records=min_records,
+            alpha=settings["alpha"],
+        ),
         "type_mismatches": find_type_mismatches(value_types, typed),
-        "dependency_breaks": find_dependency_breaks(daily, dependencies, alpha=settings["alpha"]) if dependencies is not None else pd.DataFrame(columns=["event_date", "event_name", "requires", "reason", "event_count", "required_count"]),
+        "dependency_breaks": find_dependency_breaks(daily, dependencies, alpha=settings["alpha"])
+        if dependencies is not None
+        else pd.DataFrame(columns=["event_date", "event_name", "requires", "reason", "event_count", "required_count"]),
         "repeated_item_counts": NO_ITEM_CHECK,
         "item_count_events_checked": set(),
-        "not_run": {"repeated_item_counts": "this data stores one product per record, so there are no product lists to count."},
+        "not_run": {
+            "repeated_item_counts": "this data stores one product per record, so there are no product lists to count."
+        },
         "daily_event_counts": daily,
         "missing_days": find_missing_days(daily),
         "low_days": find_low_days(daily, min_ratio=settings["low_day_ratio"]),

@@ -1,4 +1,5 @@
 """Run the auditor's counts on a DuckDB database with one table per event."""
+
 from itertools import combinations
 
 import duckdb
@@ -19,7 +20,22 @@ def text(value: str) -> str:
 
 
 # Column types whose values are numbers.
-NUMBER_TYPES = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT", "FLOAT", "REAL", "DOUBLE", "DECIMAL")
+NUMBER_TYPES = (
+    "TINYINT",
+    "SMALLINT",
+    "INTEGER",
+    "BIGINT",
+    "HUGEINT",
+    "UTINYINT",
+    "USMALLINT",
+    "UINTEGER",
+    "UBIGINT",
+    "UHUGEINT",
+    "FLOAT",
+    "REAL",
+    "DOUBLE",
+    "DECIMAL",
+)
 
 
 def in_range(start_date: str, end_date: str) -> str:
@@ -39,13 +55,17 @@ def event_tables(con: duckdb.DuckDBPyConnection) -> list[str]:
 
 def table_columns(con: duckdb.DuckDBPyConnection) -> set[tuple[str, str]]:
     """Return every (table, column) pair in the default schema."""
-    columns = con.sql("SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = current_schema()").df()
+    columns = con.sql(
+        "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = current_schema()"
+    ).df()
     return set(zip(columns["table_name"], columns["column_name"], strict=True))
 
 
 def column_types(con: duckdb.DuckDBPyConnection) -> dict[tuple[str, str], str]:
     """Return the data type of every (table, column) pair in the default schema."""
-    columns = con.sql("SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema()").df()
+    columns = con.sql(
+        "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema()"
+    ).df()
     return dict(zip(zip(columns["table_name"], columns["column_name"], strict=True), columns["data_type"], strict=True))
 
 
@@ -68,7 +88,9 @@ def daily_event_counts(con: duckdb.DuckDBPyConnection, start_date: str, end_date
     return con.sql(" UNION ALL ".join(parts) + " ORDER BY event_date, event_name").df()
 
 
-def field_coverage(con: duckdb.DuckDBPyConnection, fields: list[tuple[str, str]], start_date: str, end_date: str) -> pd.DataFrame:
+def field_coverage(
+    con: duckdb.DuckDBPyConnection, fields: list[tuple[str, str]], start_date: str, end_date: str
+) -> pd.DataFrame:
     """Return the share of each event's rows where each (event, field) is filled, skipping fields with no column and events with no rows."""
     columns = table_columns(con)
     parts = [
@@ -85,7 +107,9 @@ def field_coverage(con: duckdb.DuckDBPyConnection, fields: list[tuple[str, str]]
     return con.sql(" UNION ALL ".join(parts)).df().assign(measured_per="event")
 
 
-def daily_coverage(con: duckdb.DuckDBPyConnection, fields: list[tuple[str, str]], start_date: str, end_date: str) -> pd.DataFrame:
+def daily_coverage(
+    con: duckdb.DuckDBPyConnection, fields: list[tuple[str, str]], start_date: str, end_date: str
+) -> pd.DataFrame:
     """Count, per day, the rows of each event and how many have each (event, field) filled, skipping fields with no column."""
     columns = table_columns(con)
     parts = [
@@ -102,7 +126,9 @@ def daily_coverage(con: duckdb.DuckDBPyConnection, fields: list[tuple[str, str]]
     return con.sql(" UNION ALL ".join(parts) + " ORDER BY event_date, event_name, field_name").df()
 
 
-def value_types(con: duckdb.DuckDBPyConnection, fields: list[tuple[str, str, str]], start_date: str, end_date: str) -> pd.DataFrame:
+def value_types(
+    con: duckdb.DuckDBPyConnection, fields: list[tuple[str, str, str]], start_date: str, end_date: str
+) -> pd.DataFrame:
     """Count, per day, each field's values that arrived as text and as numbers, for (event, field, planned type).
 
     A number column holds only numbers. In a text column, values count as numbers only when the plan
@@ -118,7 +144,9 @@ def value_types(con: duckdb.DuckDBPyConnection, fields: list[tuple[str, str, str
         if column_type.startswith(NUMBER_TYPES):
             number_values, text_values = f"COUNT({name(field)})", "0"
         elif planned == "number":
-            number_values = f"COUNT_IF({filled(field)} AND TRY_CAST(TRIM(CAST({name(field)} AS VARCHAR)) AS DOUBLE) IS NOT NULL)"
+            number_values = (
+                f"COUNT_IF({filled(field)} AND TRY_CAST(TRIM(CAST({name(field)} AS VARCHAR)) AS DOUBLE) IS NOT NULL)"
+            )
             text_values = f"COUNT_IF({filled(field)}) - {number_values}"
         else:
             number_values, text_values = "0", f"COUNT_IF({filled(field)})"
@@ -134,7 +162,9 @@ def value_types(con: duckdb.DuckDBPyConnection, fields: list[tuple[str, str, str
     return con.sql(" UNION ALL ".join(parts) + " ORDER BY event_date, event_name, field_name").df()
 
 
-def co_missing(con: duckdb.DuckDBPyConnection, event: str, fields: list[str], start_date: str, end_date: str) -> pd.DataFrame:
+def co_missing(
+    con: duckdb.DuckDBPyConnection, event: str, fields: list[str], start_date: str, end_date: str
+) -> pd.DataFrame:
     """Count one event's rows missing each pair of fields, alone and together, skipping fields with no column."""
     columns = table_columns(con)
     present = [field for field in fields if (event, field) in columns]
@@ -153,5 +183,6 @@ def co_missing(con: duckdb.DuckDBPyConnection, event: str, fields: list[str], st
     return con.sql(
         f"""WITH flags AS (SELECT {flags} FROM {name(event)}
         WHERE {in_range(start_date, end_date)})
-        """ + " UNION ALL ".join(blocks)
+        """
+        + " UNION ALL ".join(blocks)
     ).df()
