@@ -1,13 +1,15 @@
 """Build the shop sample and check the audit finds every planted bug and nothing else (see samples/README.md)."""
+
 from pathlib import Path
 
 import pytest
 
-from ai_tickets import describe_all
 import plan
 import run_duck
-from settings import DEFAULTS
+from ai_tickets import describe_all
+from checks import check_saved_results
 from samples import make_shop_db
+from settings import DEFAULTS
 
 ROOT = Path(__file__).parent.parent
 
@@ -16,7 +18,12 @@ ROOT = Path(__file__).parent.parent
 def results(tmp_path_factory):
     """Build the shop database in a temporary folder and run every check on it once."""
     database = tmp_path_factory.mktemp("shop") / "shop.duckdb"
-    settings = DEFAULTS | {"database": str(database), "start_date": "20260101", "end_date": "20260331", "min_records_per_day": 1}
+    settings = DEFAULTS | {
+        "database": str(database),
+        "start_date": "20260101",
+        "end_date": "20260331",
+        "min_records_per_day": 1,
+    }
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(make_shop_db, "DB_PATH", database)
         patch.setattr(run_duck, "load_settings", lambda: settings)
@@ -57,7 +64,9 @@ def test_coverage_drops(results):
 
 def test_co_missing(results):
     pairs = results["co_missing"]
-    assert list(zip(pairs["field_a"], pairs["field_b"], pairs["missing_both"], strict=True)) == [("value", "currency", 179)]
+    assert list(zip(pairs["field_a"], pairs["field_b"], pairs["missing_both"], strict=True)) == [
+        ("value", "currency", 179)
+    ]
 
 
 def test_dependency_breaks(results):
@@ -95,3 +104,7 @@ def test_checks_and_descriptions_use_the_thresholds_in_settings(results, monkeyp
 
     assert list(looser["field_gaps"]["field_name"]) == ["shipping_tier"]
     assert "below 0.95" in text
+
+
+def test_a_new_run_has_every_table_and_column_the_app_reads(results):
+    check_saved_results(results)

@@ -1,15 +1,24 @@
 """Show the results of every check."""
+
 import pandas as pd
 import streamlit as st
 
+from checks import check_saved_results, split_never_seen
 from run_checks import DEMO, load_snapshot, run_all_checks
-from settings import run_settings
+from settings import SOURCES, load_settings, run_settings
 
 
-@st.cache_data(ttl="1h", show_spinner="Running the checks in BigQuery...")
 def load_results() -> dict:
-    """Run every check once and reuse the results for an hour, or load the saved run in the demo."""
-    return load_snapshot() if DEMO else run_all_checks()
+    """Run every check on the current settings and plan, or load the saved run in the demo.
+
+    Not cached: pressing Run audit always reads the data again, so edits to settings.toml,
+    the plan files or the data itself are never hidden behind an older run.
+    """
+    if DEMO:
+        return load_snapshot()
+    source = SOURCES[load_settings()["source"]]
+    with st.spinner(f"Running the checks in {source}..."):
+        return run_all_checks()
 
 
 def with_dates(table: pd.DataFrame) -> pd.DataFrame:
@@ -23,7 +32,7 @@ if DEMO:
 if st.button("Run audit", type="primary", icon=":material/play_arrow:"):
     try:
         st.session_state["results"] = load_results()
-    except ValueError as error:
+    except (ValueError, OSError) as error:
         for key in ("results", "drafts"):
             st.session_state.pop(key, None)
         st.error(str(error), icon=":material/error:")
@@ -36,6 +45,7 @@ if "results" not in st.session_state:
 
 results = st.session_state["results"]
 try:
+    check_saved_results(results)
     settings = run_settings(results)
 except ValueError as error:
     st.error(str(error), icon=":material/error:")
@@ -62,8 +72,10 @@ with events:
 with fields:
     min_coverage = f"{settings['min_coverage'] * 100:g}"
     st.subheader(f"Required fields below {min_coverage}%")
+    gaps = results["field_gaps"]
+    never_seen, no_products = split_never_seen(gaps)
     st.dataframe(
-        results["field_gaps"],
+        gaps.assign(never_seen=never_seen, no_products=no_products),
         hide_index=True,
         alt=f"Required fields below {min_coverage}% coverage",
         column_config={
@@ -73,6 +85,7 @@ with fields:
             "measured_per": "Measured per",
             "coverage_rate": st.column_config.ProgressColumn("Coverage", format="percent", min_value=0, max_value=1),
             "never_seen": st.column_config.CheckboxColumn("Never seen"),
+            "no_products": st.column_config.CheckboxColumn("No products"),
         },
     )
     st.subheader("Fields missing on the same records")
@@ -88,8 +101,15 @@ with fields:
             "missing_a": st.column_config.NumberColumn("Missing A"),
             "missing_b": st.column_config.NumberColumn("Missing B"),
             "missing_both": st.column_config.NumberColumn("Missing both"),
+            "total": st.column_config.NumberColumn(
+                "Records checked", help="Pairs with a products field are counted only on records with products."
+            ),
             "expected": st.column_config.NumberColumn("Expected by chance", format="%.1f"),
-            "chance": st.column_config.NumberColumn("Chance", format="%.1e", help="How likely this many shared gaps are if the two fields went missing independently."),
+            "chance": st.column_config.NumberColumn(
+                "Chance",
+                format="%.1e",
+                help="How likely this many shared gaps are if the two fields went missing independently.",
+            ),
         },
     )
 with coverage:
@@ -156,7 +176,17 @@ with types:
         with_dates(results["type_mismatches"]),
         hide_index=True,
         alt="Days with values of the wrong type",
-        column_order=["event_date", "event_name", "field_name", "type", "wrong_type", "total", "text_values", "number_values", "empty_values"],
+        column_order=[
+            "event_date",
+            "event_name",
+            "field_name",
+            "type",
+            "wrong_type",
+            "total",
+            "text_values",
+            "number_values",
+            "empty_values",
+        ],
         column_config={
             "event_date": st.column_config.DateColumn("Date", format="MMM D, YYYY"),
             "event_name": "Event",

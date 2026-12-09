@@ -1,5 +1,8 @@
 """Turn check results into problem descriptions: the text Claude writes tickets from."""
+
 import pandas as pd
+
+from checks import split_never_seen
 
 
 def group_consecutive_dates(dates: set[str]) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
@@ -40,7 +43,9 @@ def format_day_with_holiday(event_date: str, holidays: dict[str, str]) -> str:
     return format_day(day)
 
 
-def describe_missing_days(missing: dict[str, set[str]], daily: pd.DataFrame, severities: dict[str, str], uses: dict[str, str]) -> list[str]:
+def describe_missing_days(
+    missing: dict[str, set[str]], daily: pd.DataFrame, severities: dict[str, str], uses: dict[str, str]
+) -> list[str]:
     """Write one problem description per event that has days with no data."""
     days = pd.to_datetime(daily["event_date"], format="%Y%m%d")
     period = format_stretch(days.min(), days.max())
@@ -82,7 +87,17 @@ def describe_missing_days(missing: dict[str, set[str]], daily: pd.DataFrame, sev
     return problems
 
 
-def describe_field_gaps(gaps: pd.DataFrame, uses: dict[tuple[str, str], str], co_missing: pd.DataFrame, drops: pd.DataFrame, shifts: pd.DataFrame | None = None, period: str | None = None, min_coverage: float = 0.99, max_drop: float = 0.10, window: int = 7) -> list[str]:
+def describe_field_gaps(
+    gaps: pd.DataFrame,
+    uses: dict[tuple[str, str], str],
+    co_missing: pd.DataFrame,
+    drops: pd.DataFrame,
+    shifts: pd.DataFrame | None = None,
+    period: str | None = None,
+    min_coverage: float = 0.99,
+    max_drop: float = 0.10,
+    window: int = 7,
+) -> list[str]:
     """Group field gaps into problem descriptions, one per event and coverage rate."""
     problems = []
     for (event_name, rate), rows in gaps.groupby(["event_name", "coverage_rate"]):
@@ -96,18 +111,28 @@ def describe_field_gaps(gaps: pd.DataFrame, uses: dict[tuple[str, str], str], co
         ]
         if period is not None:
             lines.insert(1, f"Data period: {period}.")
-        for _, row in rows.iterrows():
+        never_seen, no_products = split_never_seen(rows)
+        for (_, row), never, empty in zip(rows.iterrows(), never_seen, no_products, strict=True):
             unit = row["measured_per"]
             used = uses.get((event_name, row["field_name"]), "not listed")
-            never = ", never appeared in the data" if row["never_seen"] else ""
-            lines.append(f"- {row['field_name']} (location: {row['location']}, measured per {unit}; used in: {used}{never})")
-        if rows["never_seen"].any():
+            note = ", never appeared in the data" if never else ", no products to measure" if empty else ""
+            lines.append(
+                f"- {row['field_name']} (location: {row['location']}, measured per {unit}; used in: {used}{note})"
+            )
+        if never_seen.any():
             lines.append(
                 "A field that never appeared has no values at all in the data period. This can mean it is never sent, "
                 "or that its name in the tracking plan does not match the name in the data, such as a typo or a renamed field."
             )
+        if no_products.any():
+            lines.append(
+                f"No {event_name} record in the data period had any products, so its items fields had nothing to "
+                "measure. The products list itself is missing from this event."
+            )
         if ((rows["location"] == "items") & (rows["measured_per"] == "event")).any():
-            lines.append("The tracking plan expects these fields on one product per event, the product actually added, so an event counts as covered if at least one of its products has the field.")
+            lines.append(
+                "The tracking plan expects these fields on one product per event, the product actually added, so an event counts as covered if at least one of its products has the field."
+            )
         fields = set(rows["field_name"])
         lines.extend(describe_linked_pairs(co_missing, event_name, fields))
         lines.extend(describe_coverage_drops(drops, event_name, fields, max_drop=max_drop))
@@ -118,18 +143,28 @@ def describe_field_gaps(gaps: pd.DataFrame, uses: dict[tuple[str, str], str], co
 
 
 def describe_linked_pairs(co_missing: pd.DataFrame, event_name: str, fields: set[str]) -> list[str]:
-    """Write a line for each flagged pair of the event's fields that went missing together on the same records."""
+    """Write a line for each flagged pair of the event's fields that went missing together on the same records.
+
+    A pair with a products field is counted only on records with products. When that is fewer than all the event's
+    records (event_records), the line says so, or its missing counts would not match the field's coverage elsewhere.
+    Results saved before pairs carried their own total have no such note.
+    """
     linked = co_missing[
         (co_missing["event_name"] == event_name)
         & (co_missing["missing_both"] > 0)
         & (co_missing["field_a"].isin(fields) | co_missing["field_b"].isin(fields))
     ]
-    return [
-        f"Records missing both {pair['field_a']} and {pair['field_b']}: {pair['missing_both']} "
-        f"({pair['field_a']} missing on {pair['missing_a']}, {pair['field_b']} missing on {pair['missing_b']}; "
-        f"about {round(pair['expected'])} expected if they went missing independently)."
-        for _, pair in linked.iterrows()
-    ]
+    counted = {"total", "event_records"} <= set(linked.columns)
+    lines = []
+    for _, pair in linked.iterrows():
+        fewer = counted and pair["total"] < pair["event_records"]
+        counted_on = f" of the {pair['total']} {event_name} records with products" if fewer else ""
+        lines.append(
+            f"Records missing both {pair['field_a']} and {pair['field_b']}: {pair['missing_both']}{counted_on} "
+            f"({pair['field_a']} missing on {pair['missing_a']}, {pair['field_b']} missing on {pair['missing_b']}; "
+            f"about {round(pair['expected'])} expected if they went missing independently)."
+        )
+    return lines
 
 
 def describe_coverage_dips(
@@ -168,7 +203,9 @@ def describe_coverage_dips(
     return problems
 
 
-def describe_coverage_drops(drops: pd.DataFrame, event_name: str, fields: set[str], max_drop: float = 0.10) -> list[str]:
+def describe_coverage_drops(
+    drops: pd.DataFrame, event_name: str, fields: set[str], max_drop: float = 0.10
+) -> list[str]:
     """Write lines listing the stretches of days when each field's coverage dropped."""
     rows = drops[(drops["event_name"] == event_name) & drops["field_name"].isin(fields)]
     if rows.empty:
@@ -183,25 +220,33 @@ def describe_coverage_drops(drops: pd.DataFrame, event_name: str, fields: set[st
             parts.append(f"{format_stretch(start, end)}: {present} of {total} ({round(present / total * 100, 1)}%)")
         typical = round(days["typical"].iloc[0] * 100, 1)
         missing_on_days = int((days["total"] - days["present"]).sum())
-        text = f"(typical daily coverage {typical}%, {missing_on_days} missing records on these days): " + "; ".join(parts)
+        text = f"(typical daily coverage {typical}%, {missing_on_days} missing records on these days): " + "; ".join(
+            parts
+        )
         by_text.setdefault(text, []).append(field)
     lines = [
-        f"Days when coverage was more than {max_drop * 100:g} percentage points below the field's typical daily coverage, "
-        "and the drop was too large to be chance at that day's volume (checked with a binomial test, corrected for the number of days and fields checked):",
+        (
+            f"Days when coverage was more than {max_drop * 100:g} percentage points below the field's typical daily coverage, "
+            "and the drop was too large to be chance at that day's volume (checked with a binomial test, corrected for the number of days and fields checked):"
+        ),
     ]
     for text, names in by_text.items():
         lines.append(f"- {', '.join(names)} {text}")
     return lines
 
 
-def describe_coverage_shifts(shifts: pd.DataFrame, event_name: str, fields: set[str], window: int = 7, max_drop: float = 0.10) -> list[str]:
+def describe_coverage_shifts(
+    shifts: pd.DataFrame, event_name: str, fields: set[str], window: int = 7, max_drop: float = 0.10
+) -> list[str]:
     """Write lines listing days when coverage fell well below the previous days combined."""
     rows = shifts[(shifts["event_name"] == event_name) & shifts["field_name"].isin(fields)]
     if rows.empty:
         return []
     lines = [
-        f"Days when coverage was more than {max_drop * 100:g} percentage points below the previous {window} days with data combined, and too large to be chance at that day's volume (binomial test, corrected for the number of days checked). "
-        "A flagged day can mark where a lasting change starts: once the lower level becomes normal, later days are not flagged.",
+        (
+            f"Days when coverage was more than {max_drop * 100:g} percentage points below the previous {window} days with data combined, and too large to be chance at that day's volume (binomial test, corrected for the number of days checked). "
+            "A flagged day can mark where a lasting change starts: once the lower level becomes normal, later days are not flagged."
+        ),
     ]
     for _, row in rows.iterrows():
         day = format_day(pd.to_datetime(row["event_date"], format="%Y%m%d"))
@@ -213,7 +258,9 @@ def describe_coverage_shifts(shifts: pd.DataFrame, event_name: str, fields: set[
             after = f"{round(row['after'] * 100, 1)}%, back within {max_drop * 100:g} points of the previous {window} days combined"
         else:
             after = f"{round(row['after'] * 100, 1)}%, still more than {max_drop * 100:g} points below the previous {window} days combined"
-        lines.append(f"- {row['field_name']} on {day}: {row['present']} of {row['total']} ({coverage}%), previous {window} days combined {before}%, next day with data {after}")
+        lines.append(
+            f"- {row['field_name']} on {day}: {row['present']} of {row['total']} ({coverage}%), previous {window} days combined {before}%, next day with data {after}"
+        )
     return lines
 
 
@@ -235,12 +282,16 @@ def describe_type_mismatches(mismatches: pd.DataFrame, uses: dict[tuple[str, str
         for start, end in group_consecutive_dates(set(days["event_date"])):
             stretch = days[(dates >= start) & (dates <= end)]
             wrong, total = int(stretch["wrong_type"].sum()), int(stretch["total"].sum())
-            lines.append(f"- {format_stretch(start, end)}: {wrong} of {total} values ({round(wrong / total * 100, 1)}%)")
+            lines.append(
+                f"- {format_stretch(start, end)}: {wrong} of {total} values ({round(wrong / total * 100, 1)}%)"
+            )
         mixed = days[days["wrong_type"] < days["total"]]
         if not mixed.empty:
             lines.append("Days when both types arrived:")
             for _, day in mixed.iterrows():
-                lines.append(f"- {format_day(pd.to_datetime(day['event_date'], format='%Y%m%d'))}: {day['wrong_type']} of {day['total']} as {received}")
+                lines.append(
+                    f"- {format_day(pd.to_datetime(day['event_date'], format='%Y%m%d'))}: {day['wrong_type']} of {day['total']} as {received}"
+                )
         empty = int(days["empty_values"].sum())
         if empty > 0:
             lines.append(f"Values with no content on these days: {empty}.")
@@ -255,8 +306,10 @@ def describe_dependency_breaks(breaks: pd.DataFrame, uses: dict[str, str], perio
         stretches = [format_stretch(start, end) for start, end in group_consecutive_dates(set(days["event_date"]))]
         event_total, required_total = int(days["event_count"].sum()), int(days["required_count"].sum())
         lines = [
-            "Check: event dependencies. A day is flagged when an event fires more often that day than the event it requires, "
-            "by more than chance allows given how the two events compare over the whole period (binomial test, corrected for the number of days checked).",
+            (
+                "Check: event dependencies. A day is flagged when an event fires more often that day than the event it requires, "
+                "by more than chance allows given how the two events compare over the whole period (binomial test, corrected for the number of days checked)."
+            ),
             f"Data period: {period}. Every day with data in the period was checked; days not listed had no break.",
             f"Event: {event}",
             f"Requires: {required}, because {days['reason'].iloc[0]}.",
@@ -264,20 +317,28 @@ def describe_dependency_breaks(breaks: pd.DataFrame, uses: dict[str, str], perio
             f"On those days {event} fired {event_total} times and {required} fired {required_total} times.",
         ]
         if required_total > 0:
-            lines.append(f"{event} fired {round(event_total / required_total, 1)} times as often as {required} on those days.")
+            lines.append(
+                f"{event} fired {round(event_total / required_total, 1)} times as often as {required} on those days."
+            )
         else:
             lines.append(f"{required} never fired on those days.")
-        lines.append(f"Over the whole data period {event} fired {days['event_total'].iloc[0]} times and {required} fired {days['required_total'].iloc[0]} times.")
+        lines.append(
+            f"Over the whole data period {event} fired {days['event_total'].iloc[0]} times and {required} fired {days['required_total'].iloc[0]} times."
+        )
         if len(days) <= 10:
             for row in days.itertuples():
                 day = format_day(pd.to_datetime(row.event_date, format="%Y%m%d"))
                 lines.append(f"- {day}: {event} {row.event_count}, {required} {row.required_count}")
-        lines.append(f"Used in, according to the tracking plan: {event}: {uses.get(event, 'not listed')}; {required}: {uses.get(required, 'not listed')}.")
+        lines.append(
+            f"Used in, according to the tracking plan: {event}: {uses.get(event, 'not listed')}; {required}: {uses.get(required, 'not listed')}."
+        )
         problems.append("\n".join(lines))
     return problems
 
 
-def describe_repeated_item_counts(repeated: pd.DataFrame, uses: dict[str, str], checked: set[str], period: str, min_share: float = 0.5) -> list[str]:
+def describe_repeated_item_counts(
+    repeated: pd.DataFrame, uses: dict[str, str], checked: set[str], period: str, min_share: float = 0.5
+) -> list[str]:
     """Write one problem description for events where many records carry the same number of products, above 1."""
     if repeated.empty:
         return []
@@ -298,30 +359,44 @@ def describe_repeated_item_counts(repeated: pd.DataFrame, uses: dict[str, str], 
     return ["\n".join(lines)]
 
 
-def describe_event_audit(results: dict[str, set[str]], severities: dict[str, str], uses: dict[str, str], period: str) -> list[str]:
+def describe_event_audit(
+    results: dict[str, set[str]], severities: dict[str, str], uses: dict[str, str], period: str
+) -> list[str]:
     """Write one problem per planned event that never arrived, plus one each for unplanned and deprecated events."""
     problems = []
     for event in sorted(results["missing_in_data"]):
-        problems.append("\n".join([
-            "Check: planned events. An event is flagged when the tracking plan lists it as active but it never appears in the data.",
-            f"Data period: {period}.",
-            f"Event: {event}",
-            f"Rows received for {event} in the whole period: 0.",
-            f"Severity set by the tracking plan: {severities.get(event, 'not rated').capitalize()}.",
-            f"Used in, according to the tracking plan: {uses.get(event, 'not listed')}.",
-        ]))
+        problems.append(
+            "\n".join(
+                [
+                    "Check: planned events. An event is flagged when the tracking plan lists it as active but it never appears in the data.",
+                    f"Data period: {period}.",
+                    f"Event: {event}",
+                    f"Rows received for {event} in the whole period: 0.",
+                    f"Severity set by the tracking plan: {severities.get(event, 'not rated').capitalize()}.",
+                    f"Used in, according to the tracking plan: {uses.get(event, 'not listed')}.",
+                ]
+            )
+        )
     if results["not_in_plan"]:
-        problems.append("\n".join([
-            "Check: unplanned events. An event is flagged when it appears in the data but is not in the tracking plan.",
-            f"Data period: {period}.",
-            f"Events not in the plan: {', '.join(sorted(results['not_in_plan']))}.",
-        ]))
+        problems.append(
+            "\n".join(
+                [
+                    "Check: unplanned events. An event is flagged when it appears in the data but is not in the tracking plan.",
+                    f"Data period: {period}.",
+                    f"Events not in the plan: {', '.join(sorted(results['not_in_plan']))}.",
+                ]
+            )
+        )
     if results["deprecated_still_firing"]:
-        problems.append("\n".join([
-            "Check: deprecated events. An event is flagged when the tracking plan marks it as deprecated but it still appears in the data.",
-            f"Data period: {period}.",
-            f"Deprecated events still received: {', '.join(sorted(results['deprecated_still_firing']))}.",
-        ]))
+        problems.append(
+            "\n".join(
+                [
+                    "Check: deprecated events. An event is flagged when the tracking plan marks it as deprecated but it still appears in the data.",
+                    f"Data period: {period}.",
+                    f"Deprecated events still received: {', '.join(sorted(results['deprecated_still_firing']))}.",
+                ]
+            )
+        )
     return problems
 
 
@@ -349,7 +424,9 @@ def describe_low_days_by_event(
         ]
         for _, row in rows.sort_values("event_date").iterrows():
             percent = round(row["ratio"] * 100, 1)
-            lines.append(f"- {format_day_with_holiday(row['event_date'], holidays)}: {row['event_count']} events, typical {row['typical']:g}, {percent}% of typical")
+            lines.append(
+                f"- {format_day_with_holiday(row['event_date'], holidays)}: {row['event_count']} events, typical {row['typical']:g}, {percent}% of typical"
+            )
 
         grouped_days = sorted(together[together["event_name"] == event_name]["event_date"])
         if grouped_days:

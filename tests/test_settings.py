@@ -1,5 +1,7 @@
 import tomllib
 
+import pytest
+
 import plan
 import settings
 
@@ -29,7 +31,9 @@ def test_saved_settings_read_back_unchanged_with_windows_paths_and_quotes():
 
 
 def test_saving_the_repo_settings_reproduces_the_file():
-    assert settings.settings_text(settings.load_settings()) == settings.SETTINGS_PATH.read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert settings.settings_text(settings.load_settings()) == settings.SETTINGS_PATH.read_text(
+        encoding="utf-8"
+    ).replace("\r\n", "\n")
 
 
 def test_plan_folder_follows_the_settings_file(tmp_path, monkeypatch):
@@ -48,11 +52,22 @@ def test_plan_folder_can_be_overridden(tmp_path, monkeypatch):
 
 def test_changed_thresholds_save_and_read_back_rounded():
     values = settings.DEFAULTS | {
-        "billing_project": "p", "table": "t", "start_date": "20201101", "end_date": "20210131",
-        "alpha": 0.1 + 0.2, "shift_window_days": 14,
+        "billing_project": "p",
+        "table": "t",
+        "start_date": "20201101",
+        "end_date": "20210131",
+        "alpha": 0.1 + 0.2,
+        "shift_window_days": 14,
     }
 
     loaded = tomllib.loads(settings.settings_text(values))
 
     assert loaded["alpha"] == 0.3
     assert loaded["shift_window_days"] == 14
+
+
+def test_unknown_source_stops_with_a_clear_message():
+    values = settings.DEFAULTS | {"source": "DuckDB"}
+
+    with pytest.raises(ValueError, match="bigquery or duckdb"):
+        settings.check_thresholds(values)

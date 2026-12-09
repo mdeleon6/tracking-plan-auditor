@@ -38,8 +38,9 @@ Full write-ups: [`view_item_list`](findings/001-view-item-list.md), [`purchase`]
 - If a check can't apply to the data, the app says so and why, instead of showing an empty pass. For example, product counts are "Not run on this data" when each record holds one product
 
 **Checks**
+- Checks all four tracking plan files before any data query runs: a missing file or column, a row with more cells than the header (an unquoted comma), an unknown type, status, location or severity, a blank cell, a name with spaces around it, a calendar date not written YYYYMMDD, a dependency on an event `events.csv` doesn't list as active, a dependency listed twice or without a reason, active fields for an event `events.csv` doesn't list, or an active field listed twice for the same event (including two spellings of one column, like `Country` and `country`) stops the run with a message naming the file and column, instead of being checked wrongly. A field that moved can keep its old row as deprecated. On GA4, every required field outside `event_params` must name a column of the planned type in the export being audited (e.g. `device_category`, a string, or a nested column written with dots, like `traffic_source.medium`), read from BigQuery's own column list for those tables, so a typo is caught after one metadata query instead of failing a scan. Only the fields the audit reads are checked, so optional, deprecated and planned rows can name columns the export doesn't have. That works for the public sample and for a real export, whose column types differ
 - Compares the tracking plan with the data: planned events that never arrive, events missing from the plan, and deprecated events still being sent. Each becomes a ticket, using the plan's severity rating (e.g. `refund` never arrived: High, because net revenue depends on it)
-- Checks that required `event_params`, `items` and `ecommerce` fields, plus country, device and platform, are present on at least 99% of their events or products. The plan sets how each field is measured, so a field expected on one product per event (e.g. add_to_cart `quantity`) is checked per event. A required field that never appears is reported as never seen, not 0%, since a typo or renamed field in the plan looks the same as a field that is never sent
+- Checks that required `event_params`, `items`, `ecommerce`, geo, device and top-level fields are present on at least 99% of their events or products. The plan sets how each field is measured, so a field expected on one product per event (e.g. add_to_cart `quantity`) is checked per event. A required `event_params` field that never appears is reported as never seen, not 0%, since a typo or renamed param in the plan looks the same as a param that is never sent. Coverage counts the records that sent a param, so a param sent twice on one record can't hide a gap
 - Finds the days an event stopped arriving entirely
 - Flags days far below an event's typical count for that weekday. Typical counts ignore days with no data, and some false alarms are expected around holidays
 - Finds days when a required field's coverage fell well below its normal level, on every event in the plan, grouped into stretches (e.g. transaction_id on 50 of 282 purchases on Jan 26–31). Found Dec 30, 2020, which the manual audit missed
@@ -62,7 +63,7 @@ Full write-ups: [`view_item_list`](findings/001-view-item-list.md), [`purchase`]
 - Labels flagged days from a holiday calendar in the plan, including where each holiday is observed, since the store sells internationally. Claude treats holidays as context, not a cause
 
 **App**
-- A Streamlit app with three pages. Setup edits the table, dates, billing project and check thresholds, and replaces tracking plan files after checking each has the columns the audit reads. Results shows every check in tabs. Tickets drafts one ticket at a time with Claude, shows the severity and unsupported-number checks above each draft, and downloads it as Markdown. Each draft is a paid API call, so nothing is drafted until you ask. The live demo shows a saved run and saved drafts, so it needs no BigQuery login or API key
+- A Streamlit app with three pages. Setup edits the table, dates, billing project and check thresholds, and replaces tracking plan files after running the same file checks the audit runs on them. The checks that need another file (dependencies against `events.csv`) or BigQuery (the export's columns) run when the audit starts, before any data is scanned. Results shows every check in tabs. Tickets drafts one ticket at a time with Claude, shows the severity and unsupported-number checks above each draft, and downloads it as Markdown. Each draft is a paid API call, so nothing is drafted until you ask. The live demo shows a saved run and saved drafts, so it needs no BigQuery login or API key
 
 **Planned**
 - A step-by-step guide for running the audit on your own GA4 export and tracking plan
@@ -109,6 +110,7 @@ and run `streamlit run streamlit_app.py` for the app, or `python run_checks.py` 
 - `.streamlit/config.toml`: the app's theme
 - `planted_bugs.py`: tests the low-volume check against bugs planted on purpose
 - `tests/`: pytest tests, including the full audit on the sample shop. Run with `python -m pytest`
+- `pyproject.toml`: the lint rules. Install the dev tools with `pip install -r requirements-dev.txt`, then run `ruff check .` and `ruff format .`
 
 ## Tech
 SQL (BigQuery, DuckDB), GA4, Python (pandas, SciPy), pytest, Claude API, Streamlit

@@ -1,4 +1,6 @@
 """Write SQL from the tracking plan. Pure functions: no BigQuery here."""
+
+import re
 from itertools import combinations
 
 
@@ -10,13 +12,144 @@ def item_present(field: str, field_type: str) -> str:
     return condition
 
 
+# The plan type each BigQuery column type holds. Other types (BOOL, DATE, STRUCT, ...) can't be planned as a field.
+PLAN_TYPES = {"STRING": "string", "INT64": "number", "FLOAT64": "number", "NUMERIC": "number", "BIGNUMERIC": "number"}
+
+# Field and event names go into the SQL as written, so they must be plain names: letters, digits and underscores.
+PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# Columns of the event row may be nested, written with dots as in the export, e.g. traffic_source.medium.
+COLUMN_PATH = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
+
+
+def check_table(table: str) -> None:
+    """Stop with a clear message unless the table is a dataset's daily export tables, like project.dataset.events_*.
+
+    Every scan picks the days with _TABLE_SUFFIX, which only a wildcard table has.
+    """
+    if "." not in table or not table.endswith("*"):
+        raise ValueError(
+            f"The GA4 export table {table!r} must name the dataset and end in *, e.g. project.dataset.events_*, "
+            "so the audit dates pick the daily tables."
+        )
+
+
+def ga4_schema_sql(table: str, start_date: str, end_date: str) -> str:
+    """Write SQL listing every column and nested field the audit's scans can read, with its types.
+
+    A wildcard query (events_*) reads its columns from the newest table matching the wildcard, whatever the
+    dates, so only that table's columns are listed. Each column's types come from that table and from the
+    tables in the date range, since a range table holding another type makes the scan fail.
+    The table must be a wildcard table (see check_table).
+    in_range says whether a row comes from a table in the date range, so an empty range can be reported.
+    Reads only table metadata, so it costs BigQuery's minimum charge, not a scan of the data.
+    """
+    check_table(table)
+    dataset, name = table.rsplit(".", 1)
+    columns = f"`{dataset}.INFORMATION_SCHEMA.COLUMN_FIELD_PATHS`"
+    prefix = name.removesuffix("*")
+    in_range = f"table_name BETWEEN '{prefix}{start_date}' AND '{prefix}{end_date}'"
+    return (
+        f"WITH scanned AS (SELECT table_name FROM `{dataset}.INFORMATION_SCHEMA.TABLES` "
+        f"WHERE STARTS_WITH(table_name, '{prefix}') AND table_type = 'BASE TABLE' "
+        "ORDER BY creation_time DESC LIMIT 1)\n"
+        f"SELECT DISTINCT field_path, data_type, {in_range} AS in_range FROM {columns} "
+        f"WHERE ({in_range} OR table_name IN (SELECT table_name FROM scanned)) "
+        f"AND field_path IN (SELECT field_path FROM {columns} WHERE table_name IN (SELECT table_name FROM scanned))"
+    )
+
+
+def ga4_column(location: str, field: str) -> str:
+    """Return the GA4 export column for a plan field outside event_params and items.
+
+    Fields may be named with their location in front, as in the GA4 interface: device_category is the
+    column device.category, and device_web_info_browser is device.web_info.browser.
+    top_level fields are columns of the event row itself. Nested columns are written with dots,
+    e.g. traffic_source.medium.
+    """
+    name = field
+    for prefix in (location + "_", location + "."):
+        if name.lower().startswith(prefix):
+            name = name[len(prefix) :]
+    if location == "device" and name.lower().startswith("web_info_"):
+        name = "web_info." + name[len("web_info_") :]
+    if location == "top_level":
+        return name
+    return f"{location}.{name}"
+
+
+def repeated_parent(path: str, location: str, schema: dict[str, set[str]]) -> str | None:
+    """Return the repeated column a path runs through, if any (items fields sit in items by design)."""
+    parts = path.split(".")
+    for depth in range(2 if location == "items" else 1, len(parts)):
+        parent = ".".join(parts[:depth])
+        if any(t.startswith("ARRAY") for t in schema.get(parent, ())):
+            return parent
+    return None
+
+
+def ga4_field_problem(location: str, field: str, field_type: str, schema: dict[str, set[str]]) -> str | None:
+    """Return why the export can't hold a plan field as planned, or None if it can.
+
+    schema maps each column path the scans can read, in lower case (e.g. geo.country, items.quantity), to its
+    BigQuery types. Column names in BigQuery ignore case, so the plan's spelling is matched in lower case.
+    event_params keys are data, not columns, so any key is allowed: one never sent is reported as never seen.
+    """
+    if location == "event_params":
+        return None
+    path = f"items.{field}" if location == "items" else ga4_column(location, field)
+    key = path.lower()
+    types = schema.get(key)
+    if types is None:
+        spelled = key.replace(".", "_")
+        nested = sorted(
+            known
+            for known in schema
+            if known.replace(".", "_") == spelled and not repeated_parent(known, location, schema)
+        )
+        hint = f"; write it as {nested[0]}" if nested else ""
+        return f"the export has no column {path}{hint}"
+    # A repeated column holds a list per record, so a field inside it has no single value to check.
+    parent = repeated_parent(key, location, schema)
+    if parent:
+        return f"{parent} is a repeated column, so {path} has no single value to check"
+    # A wildcard scan fails when the tables hold a column in different types, even INT64 and FLOAT64.
+    if len(types) > 1:
+        return f"{path} holds {', '.join(sorted(types))} in different tables; audit dates where it has one type"
+    (actual,) = types
+    kind = PLAN_TYPES.get(actual)
+    if kind is None:
+        return f"{path} holds {actual}, which the plan can't type as string or number"
+    if kind != field_type:
+        return f"{path} holds a {kind}, not a {field_type}"
+    return None
+
+
 def field_present(location: str, field: str, field_type: str = "") -> str:
-    """Write the SQL condition for an event_params, ecommerce or items field being sent."""
+    """Write the SQL condition for a field being sent: event_params, items, ecommerce, geo, device or top_level.
+
+    Text columns holding GA4's '(not set)' placeholder count as missing, like items fields.
+    """
     if location == "event_params":
         return f"EXISTS(SELECT 1 FROM UNNEST(event_params) WHERE key = '{field}')"
     if location == "items":
         return f"EXISTS(SELECT 1 FROM UNNEST(items) AS item WHERE {item_present(field, field_type)})"
-    return f"{location}.{field} IS NOT NULL"
+    column = ga4_column(location, field)
+    condition = f"{column} IS NOT NULL"
+    if field_type == "string":
+        condition += f" AND {column} != '(not set)'"
+    return condition
+
+
+def field_coverage_sql(fields: list[tuple[str, str, str, str]]) -> str:
+    """Write SQL for the share of each event's records that sent each field. Fields are (event_name, location, field_name, type)."""
+    blocks = [
+        f"SELECT event_name, '{field}' AS field_name, '{location}' AS location, "
+        f"SAFE_DIVIDE(COUNTIF({field_present(location, field, field_type)}), COUNT(*)) AS coverage_rate "
+        "FROM `{table}` WHERE _TABLE_SUFFIX BETWEEN '{start_date}' AND '{end_date}' "
+        f"AND event_name = '{event}' GROUP BY event_name"
+        for event, location, field, field_type in fields
+    ]
+    return "\nUNION ALL\n".join(blocks)
 
 
 def daily_coverage_sql(fields: list[tuple[str, str, str, str]]) -> str:
@@ -34,18 +167,30 @@ def daily_coverage_sql(fields: list[tuple[str, str, str, str]]) -> str:
 
 
 def co_missing_sql(event: str, fields: list[tuple[str, str, str]]) -> str:
-    """Write SQL counting events missing each pair of fields, alone and together. Fields are (location, field_name, type)."""
+    """Write SQL counting events missing each pair of fields, alone and together, with the records each pair was counted on.
+
+    Fields are (location, field_name, type). A pair with an items field is counted only on records with products,
+    matching the coverage checks, which measure items fields on those records.
+    Each field's flag is named f0, f1, ... rather than after the field, so no field name can clash with an SQL
+    keyword, with another field differing only in case, or with has_products.
+    """
     flags = ", ".join(
-        f"NOT {field_present(location, field, field_type)} AS {field}"
-        for location, field, field_type in fields
+        f"NOT ({field_present(location, field, field_type)}) AS f{index}"
+        for index, (location, field, field_type) in enumerate(fields)
     )
-    blocks = [
-        f"SELECT '{event}' AS event_name, '{a}' AS field_a, '{b}' AS field_b, "
-        f"COUNTIF({a}) AS missing_a, COUNTIF({b}) AS missing_b, COUNTIF({a} AND {b}) AS missing_both FROM flags"
-        for a, b in combinations([field for _, field, _ in fields], 2)
-    ]
+    on_items = {index for index, (location, _, _) in enumerate(fields) if location == "items"}
+    blocks = []
+    for a, b in combinations(range(len(fields)), 2):
+        rows = "has_products" if {a, b} & on_items else "TRUE"
+        blocks.append(
+            f"SELECT '{event}' AS event_name, '{fields[a][1]}' AS field_a, '{fields[b][1]}' AS field_b, "
+            f"COUNTIF({rows} AND f{a}) AS missing_a, COUNTIF({rows} AND f{b}) AS missing_b, "
+            f"COUNTIF({rows} AND f{a} AND f{b}) AS missing_both, COUNTIF({rows}) AS total FROM flags"
+        )
+    # Read the items column only when a pair needs it: it is the largest column, and BigQuery bills by bytes read.
+    has_products = ", ARRAY_LENGTH(items) > 0 AS has_products" if on_items else ""
     return (
-        f"WITH flags AS (SELECT {flags} FROM `{{table}}` "
+        f"WITH flags AS (SELECT {flags}{has_products} FROM `{{table}}` "
         f"WHERE _TABLE_SUFFIX BETWEEN '{{start_date}}' AND '{{end_date}}' AND event_name = '{event}')\n"
         + "\nUNION ALL\n".join(blocks)
     )
@@ -61,8 +206,7 @@ def items_coverage_per_product_sql(fields: list[tuple[str, str]]) -> str:
     ]
     return (
         "WITH item_rows AS (SELECT event_name, item FROM `{table}`, UNNEST(items) AS item "
-        "WHERE _TABLE_SUFFIX BETWEEN '{start_date}' AND '{end_date}')\n"
-        + "\nUNION ALL\n".join(blocks)
+        "WHERE _TABLE_SUFFIX BETWEEN '{start_date}' AND '{end_date}')\n" + "\nUNION ALL\n".join(blocks)
     )
 
 

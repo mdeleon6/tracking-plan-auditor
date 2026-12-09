@@ -1,6 +1,9 @@
 """Review the ticket drafts Claude writes from the results."""
+
+import os
 import re
 
+import anthropic
 import streamlit as st
 
 from ai_tickets import (
@@ -37,7 +40,11 @@ if "results" not in st.session_state:
     st.info("Run the audit on the Results page first.")
     st.stop()
 
-problems = describe_all(st.session_state["results"])
+try:
+    problems = describe_all(st.session_state["results"])
+except (ValueError, OSError) as error:
+    st.error(str(error), icon=":material/error:")
+    st.stop()
 check = st.segmented_control("Check", list(LABELS), format_func=LABELS.get, default="events", required=True)
 not_run = st.session_state["results"].get("not_run", {})
 if check in not_run:
@@ -55,9 +62,16 @@ for number, problem in enumerate(problems[check], start=1):
                 drafts[key] = saved.read_text(encoding="utf-8")
             else:
                 st.caption("No saved draft for this problem in the demo.")
+        elif not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
+            st.info(
+                "Set the ANTHROPIC_API_KEY environment variable to draft tickets with Claude.", icon=":material/key:"
+            )
         elif st.button("Draft ticket", key=f"draft_{key}", icon=":material/edit_note:"):
             with st.spinner("Claude is drafting the ticket..."):
-                drafts[key] = draft_ticket(problem)
+                try:
+                    drafts[key] = draft_ticket(problem)
+                except (RuntimeError, OSError, anthropic.AnthropicError) as error:
+                    st.error(f"No ticket drafted: {error}", icon=":material/error:")
         if key in drafts:
             ticket = drafts[key]
             severity = find_severity(ticket)
@@ -68,7 +82,11 @@ for number, problem in enumerate(problems[check], start=1):
                 else:
                     st.badge("Severity missing", icon=":material/error:", color="red")
                 if unsupported:
-                    st.badge(f"Check these numbers: {', '.join(sorted(unsupported))}", icon=":material/warning:", color="orange")
+                    st.badge(
+                        f"Check these numbers: {', '.join(sorted(unsupported))}",
+                        icon=":material/warning:",
+                        color="orange",
+                    )
                 else:
                     st.badge("Every number is in the check results", icon=":material/check:", color="green")
             with st.container(border=True):
@@ -81,4 +99,3 @@ for number, problem in enumerate(problems[check], start=1):
                 icon=":material/download:",
                 key=f"download_{key}",
             )
-

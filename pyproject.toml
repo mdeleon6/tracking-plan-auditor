@@ -1,0 +1,23 @@
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = [
+    "E", "W",        # pycodestyle: PEP 8 style errors and warnings
+    "F",             # pyflakes: unused imports and variables, undefined names
+    "I",             # isort: import order
+    "B",             # flake8-bugbear: common bug patterns
+    "UP",            # pyupgrade: modern Python syntax
+    "SIM",           # flake8-simplify: needlessly complex code
+    "ISC",           # implicit string concatenation
+    "N",             # pep8-naming
+    "RUF",           # ruff's own checks
+    "D100", "D103",  # docstrings on every module and public function
+]
+# Prompt and ticket text is kept as one string per sentence so it reads as written.
+ignore = ["E501"]
+
+
+[tool.ruff.lint.per-file-ignores]
+# A test's name describes it, so tests don't need docstrings.
+"tests/*" = ["D100", "D103"]

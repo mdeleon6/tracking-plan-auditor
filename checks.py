@@ -1,6 +1,33 @@
 """The checks themselves: pure functions on data that is already loaded. No BigQuery here."""
+
 import pandas as pd
 from scipy.stats import binom, hypergeom
+
+# The columns of the tables the checks return, which the app and ticket descriptions read.
+# Empty tables carry them too, so every run has the same shape.
+COVERAGE_DROP_COLUMNS = ["event_date", "present", "total", "coverage", "chance", "event_name", "field_name", "typical"]
+COVERAGE_SHIFT_COLUMNS = [
+    "event_date",
+    "present",
+    "total",
+    "coverage",
+    "before",
+    "after",
+    "chance",
+    "event_name",
+    "field_name",
+]
+DEPENDENCY_BREAK_COLUMNS = [
+    "event_name",
+    "requires",
+    "reason",
+    "event_date",
+    "event_count",
+    "required_count",
+    "event_total",
+    "required_total",
+    "chance",
+]
 
 
 def check_has_data(daily: pd.DataFrame, start_date: str, end_date: str) -> None:
@@ -12,29 +39,24 @@ def check_has_data(daily: pd.DataFrame, start_date: str, end_date: str) -> None:
         )
 
 
-def compare_events(planned: set[str], observed: set[str]) -> dict[str, set[str]]:
-    """Compare planned and observed events and return a dictionary with the differences."""
-    return {
-        "missing_in_data": planned - observed,
-        "not_in_plan": observed - planned,
-    }
-
-
 def find_deprecated_events(deprecated: set[str], observed: set[str]) -> set[str]:
     """Return deprecated events that are still appearing in the data."""
     return deprecated.intersection(observed)
 
 
 def audit_events(plan: pd.DataFrame, observed: set[str]) -> dict[str, set[str]]:
-    """Check observed events against the tracking plan."""
-    active = plan[plan["status"] == "active"]
-    planned_events = set(active["event_name"].tolist())
-    deprecated = plan[plan["status"] == "deprecated"]
-    deprecated_events = set(deprecated["event_name"].tolist())
+    """Check observed events against the tracking plan.
 
-    results = compare_events(planned_events, observed - deprecated_events)
-    results["deprecated_still_firing"] = find_deprecated_events(deprecated_events, observed)
-    return results
+    Active events must arrive. Any event listed in the plan, whatever its status, is not "not in the plan";
+    a planned event that already fires is expected soon, so it is not flagged.
+    """
+    active_events = set(plan.loc[plan["status"] == "active", "event_name"])
+    deprecated_events = set(plan.loc[plan["status"] == "deprecated", "event_name"])
+    return {
+        "missing_in_data": active_events - observed,
+        "not_in_plan": observed - set(plan["event_name"]),
+        "deprecated_still_firing": find_deprecated_events(deprecated_events, observed),
+    }
 
 
 def find_field_gaps(
@@ -46,10 +68,20 @@ def find_field_gaps(
     """Return required fields whose coverage is below min_coverage, skipping events not in observed, which the event check already reports."""
     if observed is not None:
         required = required[required["event_name"].isin(observed)]
-    merged = required.merge(coverage, on=["event_name", "field_name", "measured_per"], how="left")
+    merged = required.merge(coverage, on=["event_name", "field_name", "location", "measured_per"], how="left")
     merged["never_seen"] = merged["coverage_rate"].isna()
     merged["coverage_rate"] = merged["coverage_rate"].fillna(0)
     return merged[merged["coverage_rate"] < min_coverage]
+
+
+def split_never_seen(gaps: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
+    """Split the field gaps with no coverage at all into (never seen, no products).
+
+    An items field has no coverage when its event never had products, so there was nothing to measure:
+    its column was checked against the export before the audit ran. Any other field never appeared.
+    """
+    no_products = gaps["never_seen"] & (gaps["location"] == "items")
+    return gaps["never_seen"] & ~no_products, no_products
 
 
 def daily_field_coverage(counts: pd.DataFrame, event: str, field: str) -> pd.DataFrame:
@@ -69,7 +101,7 @@ def find_coverage_drops(
 ) -> pd.DataFrame:
     """Return days when an event field's coverage is more than max_drop below typical and too low to be chance, after a Bonferroni correction."""
     if not fields:
-        return pd.DataFrame(columns=["event_date", "event_name", "field_name", "present", "total", "coverage"])
+        return pd.DataFrame(columns=COVERAGE_DROP_COLUMNS)
     drops = []
     tests = 0
     for event, field in fields:
@@ -95,7 +127,7 @@ def find_coverage_shifts(
 ) -> pd.DataFrame:
     """Return days when an event field's coverage is more than max_drop below the previous window days combined and too low to be chance, after a Bonferroni correction."""
     if not fields:
-        return pd.DataFrame(columns=["event_name", "event_date", "field_name", "present", "total", "coverage"])
+        return pd.DataFrame(columns=COVERAGE_SHIFT_COLUMNS)
     shifts = []
     tests = 0
     for event, field in fields:
@@ -107,15 +139,25 @@ def find_coverage_shifts(
         checked = daily[(daily["total"] >= min_records) & daily["before"].notna()]
         tests += len(checked)
         checked = checked.assign(chance=binom.cdf(checked["present"], checked["total"], checked["before"]))
-        shifts.append(checked[checked["coverage"] < checked["before"] - max_drop].assign(event_name=event, field_name=field))
+        shifts.append(
+            checked[checked["coverage"] < checked["before"] - max_drop].assign(event_name=event, field_name=field)
+        )
     shifts = pd.concat(shifts, ignore_index=True)
     return shifts[shifts["chance"] < alpha / max(tests, 1)]
 
 
-def find_linked_gaps(co_missing: pd.DataFrame, totals: dict[str, int], alpha: float = 0.05) -> pd.DataFrame:
-    """Return field pairs missing together far more often than chance, using each event's record count, after a Bonferroni correction."""
-    pairs = co_missing.astype({"missing_a": int, "missing_b": int, "missing_both": int})
-    total = pairs["event_name"].map(totals).astype(int)
+# The columns of the co-missing counts, which every data source returns, even when it has no pairs to count.
+CO_MISSING_COLUMNS = ["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both", "total"]
+
+
+def find_linked_gaps(co_missing: pd.DataFrame, alpha: float = 0.05) -> pd.DataFrame:
+    """Return field pairs missing together far more often than chance, after a Bonferroni correction.
+
+    Each pair carries its own total: the records it was counted on. A pair with a products field is counted
+    only on records with products, the same records the coverage checks use for that field.
+    """
+    pairs = co_missing.astype({"missing_a": int, "missing_b": int, "missing_both": int, "total": int})
+    total = pairs["total"]
     expected = pairs["missing_a"] * pairs["missing_b"] / total
     chance = hypergeom.sf(pairs["missing_both"] - 1, total, pairs["missing_a"], pairs["missing_b"])
     pairs = pairs.assign(expected=expected, chance=chance)
@@ -141,13 +183,15 @@ def find_repeated_item_counts(counts: pd.DataFrame, min_share: float = 0.5) -> p
     return repeated.sort_values(["event_name", "items_in_event"]).reset_index(drop=True)
 
 
-def find_dependency_breaks(daily: pd.DataFrame, dependencies: pd.DataFrame, alpha: float = 0.05) -> pd.DataFrame:
+def find_dependency_breaks(daily: pd.DataFrame, dependencies: pd.DataFrame | None, alpha: float = 0.05) -> pd.DataFrame:
     """Return the days an event fired more often than the event it requires, by more than chance allows.
 
     Each day is tested against the pair's split over the whole period, capped at even, so a pair that is
     broken every day is still flagged, and an event that rarely fires is not flagged for one stray record.
-    The test is corrected for the number of days and pairs checked.
+    The test is corrected for the number of days and pairs checked. A plan with no dependencies has none to break.
     """
+    if dependencies is None:
+        return pd.DataFrame(columns=DEPENDENCY_BREAK_COLUMNS)
     counts = daily[["event_date", "event_name", "event_count"]].astype({"event_count": int})
     rows = dependencies.merge(counts[["event_date"]].drop_duplicates(), how="cross")
     rows = rows.merge(counts, on=["event_date", "event_name"], how="left")
@@ -196,3 +240,45 @@ def split_low_days(low: pd.DataFrame, min_events: int = 5) -> tuple[pd.DataFrame
     together = low[events_per_day >= min_events]
     separate = low[events_per_day < min_events]
     return together, separate
+
+
+# The tables in a run's results and the columns the app and ticket descriptions read from each.
+# A pair's total is left out: runs saved before pairs carried one are still described, without the note it adds.
+RESULT_COLUMNS = {
+    "field_gaps": ["event_name", "field_name", "location", "measured_per", "coverage_rate", "never_seen"],
+    "co_missing": ["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both", "expected", "chance"],
+    "coverage_drops": COVERAGE_DROP_COLUMNS,
+    "coverage_shifts": COVERAGE_SHIFT_COLUMNS,
+    "type_mismatches": [
+        "event_date",
+        "event_name",
+        "field_name",
+        "text_values",
+        "number_values",
+        "total",
+        "type",
+        "wrong_type",
+        "empty_values",
+    ],
+    "dependency_breaks": DEPENDENCY_BREAK_COLUMNS,
+    "repeated_item_counts": ["event_name", "items_in_event", "events", "total", "share", "max_items"],
+    "daily_event_counts": ["event_date", "event_name", "event_count"],
+    "low_days": ["event_date", "event_name", "event_count", "weekday", "typical", "ratio"],
+}
+OTHER_RESULTS = ["events", "missing_days", "item_count_events_checked"]
+
+
+def check_saved_results(results: dict) -> None:
+    """Stop with a clear message when a saved run lacks a table or column the app reads, as a run saved by an older version can."""
+    for key in [*RESULT_COLUMNS, *OTHER_RESULTS]:
+        if key not in results:
+            raise ValueError(
+                f"This run was saved by an older version of the auditor and has no {key}. Run the audit again."
+            )
+    for key, columns in RESULT_COLUMNS.items():
+        missing = [column for column in columns if column not in results[key].columns]
+        if missing:
+            raise ValueError(
+                f"This run was saved by an older version of the auditor: {key} has no {', '.join(missing)}. "
+                "Run the audit again."
+            )

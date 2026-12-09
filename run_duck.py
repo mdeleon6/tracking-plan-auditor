@@ -1,4 +1,5 @@
 """Run the checks on a DuckDB database with one table per event, the same way run_checks.py does on BigQuery."""
+
 from pathlib import Path
 
 import duckdb
@@ -6,6 +7,7 @@ import pandas as pd
 
 import duck
 from checks import (
+    CO_MISSING_COLUMNS,
     audit_events,
     check_has_data,
     find_coverage_drops,
@@ -17,7 +19,15 @@ from checks import (
     find_missing_days,
     find_type_mismatches,
 )
-from plan import load_dependencies, load_events_plan, load_field_plan
+from plan import (
+    check_dependency_events,
+    check_field_events,
+    check_locations,
+    load_dependencies,
+    load_events_plan,
+    load_field_plan,
+    load_holidays,
+)
 from settings import load_settings
 
 ROOT = Path(__file__).parent
@@ -26,26 +36,38 @@ NO_ITEM_CHECK = pd.DataFrame(columns=["event_name", "items_in_event", "events", 
 
 
 def connect() -> duckdb.DuckDBPyConnection:
-    """Open the DuckDB file named in settings.toml, read-only, or explain how to get it if it is missing."""
+    """Open the DuckDB file named in settings.toml, read-only, or explain why it can't be opened."""
     path = ROOT / load_settings()["database"]
     if not path.exists():
         raise ValueError(
             f"No database at {path}. Check the database setting, "
             "or build the shop sample with: python samples/make_shop_db.py"
         )
-    return duckdb.connect(str(path), read_only=True)
+    try:
+        return duckdb.connect(str(path), read_only=True)
+    except duckdb.Error as error:
+        raise ValueError(f"Could not open the database at {path}: {error}") from error
 
 
-def required_columns() -> pd.DataFrame:
-    """Return the plan's required, active fields stored as columns."""
-    plan = active_columns()
-    return plan[plan["required"] == "yes"]
-
-
-def active_columns() -> pd.DataFrame:
+def active_columns(plan: pd.DataFrame) -> pd.DataFrame:
     """Return the plan's active fields stored as columns, required or not."""
-    plan = load_field_plan()
     return plan[(plan["location"] == "column") & (plan["status"] == "active")]
+
+
+def check_event_case(events: pd.DataFrame) -> None:
+    """Stop when events.csv lists two events DuckDB would read from one table, since its table names ignore case."""
+    clash = sorted(set(events.loc[events["event_name"].str.lower().duplicated(keep=False), "event_name"]))
+    if clash:
+        raise ValueError(
+            f"events.csv lists {', '.join(clash)}, which DuckDB reads from the same table, "
+            "since its table names ignore case. Keep one."
+        )
+
+
+def plan_spelling(daily: pd.DataFrame, events: pd.DataFrame) -> pd.DataFrame:
+    """Name each table's events as events.csv spells them: table names ignore case, so Purchase is the purchase table."""
+    spelling = {name.lower(): name for name in events["event_name"]}
+    return daily.assign(event_name=[spelling.get(table.lower(), table) for table in daily["event_name"]])
 
 
 def run_all_checks_duckdb() -> dict:
@@ -53,37 +75,72 @@ def run_all_checks_duckdb() -> dict:
     settings = load_settings()
     start, end = settings["start_date"], settings["end_date"]
     min_records = settings["min_records_per_day"]
-    fields = required_columns()
-    typed = active_columns()
-    pairs = list(zip(fields["event_name"], fields["field_name"], strict=True))
-    with connect() as con:
-        daily = duck.daily_event_counts(con, start, end)
-        check_has_data(daily, start, end)
-        arrived = fields[fields["event_name"].isin(set(daily["event_name"]))]
-        arrived_pairs = list(zip(arrived["event_name"], arrived["field_name"], strict=True))
-        field_coverage = duck.field_coverage(con, pairs, start, end)
-        event_daily = duck.daily_coverage(con, arrived_pairs, start, end)
-        missing_pairs = [
-            duck.co_missing(con, event, event_rows["field_name"].tolist(), start, end)
-            for event, event_rows in arrived.groupby("event_name")
-            if len(event_rows) >= 2
-        ]
-        value_types = duck.value_types(con, list(zip(typed["event_name"], typed["field_name"], typed["type"], strict=True)), start, end)
-    co_missing_columns = ["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both"]
-    co_missing = pd.concat(missing_pairs, ignore_index=True) if missing_pairs else pd.DataFrame(columns=co_missing_columns)
-    totals = daily.groupby("event_name")["event_count"].sum().astype(int).to_dict()
+    # Read and check every plan file before the first query.
+    events = load_events_plan()
+    plan = load_field_plan()
     dependencies = load_dependencies()
+    load_holidays()  # Used by the ticket descriptions, checked now so a bad calendar can't fail after the queries.
+    check_field_events(plan, events)
+    check_dependency_events(dependencies, events)
+    check_locations(plan, "duckdb")
+    check_event_case(events)
+    typed = active_columns(plan)
+    fields = typed[typed["required"] == "yes"]
+    try:
+        with connect() as con:
+            daily = plan_spelling(duck.daily_event_counts(con, start, end), events)
+            check_has_data(daily, start, end)
+            # Only tables with event rows in the dates are queried: a table without event_date (e.g. users)
+            # is not an event, and an event with no rows has nothing to measure.
+            observed = set(daily["event_name"])
+            arrived = fields[fields["event_name"].isin(observed)]
+            arrived_typed = typed[typed["event_name"].isin(observed)]
+            arrived_pairs = list(zip(arrived["event_name"], arrived["field_name"], strict=True))
+            field_coverage = duck.field_coverage(con, arrived_pairs, start, end)
+            event_daily = duck.daily_coverage(con, arrived_pairs, start, end)
+            missing_pairs = [
+                duck.co_missing(con, event, event_rows["field_name"].tolist(), start, end)
+                for event, event_rows in arrived.groupby("event_name")
+                if len(event_rows) >= 2
+            ]
+            value_types = duck.value_types(
+                con,
+                list(zip(arrived_typed["event_name"], arrived_typed["field_name"], arrived_typed["type"], strict=True)),
+                start,
+                end,
+            )
+    except duckdb.Error as error:
+        raise ValueError(f"DuckDB could not run the checks: {error}") from error
+    co_missing = (
+        pd.concat(missing_pairs, ignore_index=True) if missing_pairs else pd.DataFrame(columns=CO_MISSING_COLUMNS)
+    )
     return {
-        "events": audit_events(load_events_plan(), set(daily["event_name"])),
-        "field_gaps": find_field_gaps(fields[["event_name", "field_name", "location", "measured_per"]], field_coverage, min_coverage=settings["min_coverage"], observed=set(daily["event_name"])),
-        "co_missing": find_linked_gaps(co_missing, totals, alpha=settings["alpha"]),
-        "coverage_drops": find_coverage_drops(event_daily, arrived_pairs, max_drop=settings["max_drop"], min_records=min_records, alpha=settings["alpha"]),
-        "coverage_shifts": find_coverage_shifts(event_daily, arrived_pairs, window=settings["shift_window_days"], max_drop=settings["max_drop"], min_records=min_records, alpha=settings["alpha"]),
+        "events": audit_events(events, set(daily["event_name"])),
+        "field_gaps": find_field_gaps(
+            fields[["event_name", "field_name", "location", "measured_per"]],
+            field_coverage,
+            min_coverage=settings["min_coverage"],
+            observed=set(daily["event_name"]),
+        ),
+        "co_missing": find_linked_gaps(co_missing, alpha=settings["alpha"]),
+        "coverage_drops": find_coverage_drops(
+            event_daily, arrived_pairs, max_drop=settings["max_drop"], min_records=min_records, alpha=settings["alpha"]
+        ),
+        "coverage_shifts": find_coverage_shifts(
+            event_daily,
+            arrived_pairs,
+            window=settings["shift_window_days"],
+            max_drop=settings["max_drop"],
+            min_records=min_records,
+            alpha=settings["alpha"],
+        ),
         "type_mismatches": find_type_mismatches(value_types, typed),
-        "dependency_breaks": find_dependency_breaks(daily, dependencies, alpha=settings["alpha"]) if dependencies is not None else pd.DataFrame(columns=["event_date", "event_name", "requires", "reason", "event_count", "required_count"]),
+        "dependency_breaks": find_dependency_breaks(daily, dependencies, alpha=settings["alpha"]),
         "repeated_item_counts": NO_ITEM_CHECK,
         "item_count_events_checked": set(),
-        "not_run": {"repeated_item_counts": "this data stores one product per record, so there are no product lists to count."},
+        "not_run": {
+            "repeated_item_counts": "this data stores one product per record, so there are no product lists to count."
+        },
         "daily_event_counts": daily,
         "missing_days": find_missing_days(daily),
         "low_days": find_low_days(daily, min_ratio=settings["low_day_ratio"]),

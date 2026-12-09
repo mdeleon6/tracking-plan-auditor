@@ -1,12 +1,15 @@
 """Draft tickets with Claude from the problem descriptions, and check the numbers in each draft."""
+
 import re
+import shutil
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
 import anthropic
 import pandas as pd
 
-from checks import split_low_days
+from checks import check_saved_results, split_low_days
 from describe import (
     describe_coverage_dips,
     describe_dependency_breaks,
@@ -58,8 +61,7 @@ def draft_ticket(problem: str) -> str:
     example_path = Path(__file__).parent / "findings" / "003-purchase-missing-shipping-tier.md"
     example = example_path.read_text(encoding="utf-8")
     user_message = (
-        f"<example_ticket>\n{example}\n</example_ticket>\n\n"
-        f"<detected_problem>\n{problem}\n</detected_problem>"
+        f"<example_ticket>\n{example}\n</example_ticket>\n\n<detected_problem>\n{problem}\n</detected_problem>"
     )
 
     response = client.beta.messages.create(
@@ -74,7 +76,12 @@ def draft_ticket(problem: str) -> str:
 
     if response.stop_reason == "refusal":
         raise RuntimeError("Claude declined to write this ticket.")
-    return next(block.text for block in response.content if block.type == "text")
+    if response.stop_reason == "max_tokens":
+        raise RuntimeError("The ticket was cut off before it was finished, so it was not saved. Try drafting it again.")
+    text = "".join(block.text for block in response.content if block.type == "text").strip()
+    if not text:
+        raise RuntimeError("Claude returned no ticket text. Try drafting it again.")
+    return text
 
 
 def find_unsupported_numbers(ticket: str, problem: str) -> set[str]:
@@ -92,14 +99,19 @@ def find_severity(ticket: str) -> str | None:
     return match.group(1) if match else None
 
 
-def save_drafts(problems: list[str], prefix: str, skip: Callable[[str], bool] = lambda problem: False) -> None:
-    """Draft a ticket for each problem, save it, and print its severity and any numbers not in the check results."""
-    OUTPUT_FOLDER.mkdir(exist_ok=True)
+def save_drafts(
+    problems: list[str],
+    prefix: str,
+    skip: Callable[[str], bool] = lambda problem: False,
+    folder: Path = OUTPUT_FOLDER,
+) -> None:
+    """Draft a ticket for each problem, save it in folder, and print its severity and any numbers not in the check results."""
+    folder.mkdir(exist_ok=True)
     for number, problem in enumerate(problems, start=1):
         if skip(problem):
             continue
         ticket = draft_ticket(problem)
-        (OUTPUT_FOLDER / f"{prefix}{number}.md").write_text(ticket, encoding="utf-8")
+        (folder / f"{prefix}{number}.md").write_text(ticket, encoding="utf-8")
         severity = find_severity(ticket) or "SEVERITY MISSING"
         print(f"{prefix}{number}", severity, find_unsupported_numbers(ticket, problem))
 
@@ -111,8 +123,15 @@ def data_period(settings: dict) -> str:
     return format_stretch(start, end)
 
 
+def with_event_records(co_missing: pd.DataFrame, daily: pd.DataFrame) -> pd.DataFrame:
+    """Add each event's record count over the whole period, for comparing with the records each pair was counted on."""
+    records = daily.astype({"event_count": int}).groupby("event_name")["event_count"].sum()
+    return co_missing.assign(event_records=co_missing["event_name"].map(records))
+
+
 def describe_all(results: dict) -> dict[str, list[str]]:
     """Turn every check's results into problem descriptions, grouped by check, using the settings the checks ran with."""
+    check_saved_results(results)
     settings = run_settings(results)
     severities = load_event_severities()
     event_uses = load_event_uses()
@@ -121,29 +140,58 @@ def describe_all(results: dict) -> dict[str, list[str]]:
     period = data_period(settings)
     min_ratio = settings["low_day_ratio"]
     together, separate = split_low_days(results["low_days"], min_events=settings["low_day_min_events"])
+    co_missing = with_event_records(results["co_missing"], results["daily_event_counts"])
     return {
         "events": describe_event_audit(results["events"], severities, event_uses, period),
         "field_gaps": describe_field_gaps(
-            results["field_gaps"], field_uses, results["co_missing"],
-            results["coverage_drops"], results["coverage_shifts"], period,
-            min_coverage=settings["min_coverage"], max_drop=settings["max_drop"], window=settings["shift_window_days"],
+            results["field_gaps"],
+            field_uses,
+            co_missing,
+            results["coverage_drops"],
+            results["coverage_shifts"],
+            period,
+            min_coverage=settings["min_coverage"],
+            max_drop=settings["max_drop"],
+            window=settings["shift_window_days"],
         ),
         "type_mismatches": describe_type_mismatches(results["type_mismatches"], field_uses, period),
-        "missing_days": describe_missing_days(results["missing_days"], results["daily_event_counts"], severities, event_uses),
+        "missing_days": describe_missing_days(
+            results["missing_days"], results["daily_event_counts"], severities, event_uses
+        ),
         "low_days": (
-            describe_low_days_together(together, severities, holidays, event_uses, min_events=settings["low_day_min_events"], min_ratio=min_ratio)
-            + describe_low_days_by_event(separate, together, results["missing_days"], severities, holidays, event_uses, min_ratio=min_ratio)
+            describe_low_days_together(
+                together,
+                severities,
+                holidays,
+                event_uses,
+                min_events=settings["low_day_min_events"],
+                min_ratio=min_ratio,
+            )
+            + describe_low_days_by_event(
+                separate, together, results["missing_days"], severities, holidays, event_uses, min_ratio=min_ratio
+            )
         ),
         "dependency_breaks": describe_dependency_breaks(results["dependency_breaks"], event_uses, period),
         "coverage_dips": describe_coverage_dips(
-            results["field_gaps"], field_uses, results["co_missing"], results["coverage_drops"], results["coverage_shifts"], period,
-            min_coverage=settings["min_coverage"], max_drop=settings["max_drop"], window=settings["shift_window_days"],
+            results["field_gaps"],
+            field_uses,
+            co_missing,
+            results["coverage_drops"],
+            results["coverage_shifts"],
+            period,
+            min_coverage=settings["min_coverage"],
+            max_drop=settings["max_drop"],
+            window=settings["shift_window_days"],
         ),
         "repeated_item_counts": describe_repeated_item_counts(
-            results["repeated_item_counts"], event_uses, results["item_count_events_checked"],
-            period, min_share=settings["repeated_count_share"],
+            results["repeated_item_counts"],
+            event_uses,
+            results["item_count_events_checked"],
+            period,
+            min_share=settings["repeated_count_share"],
         ),
     }
+
 
 PREFIXES = {
     "events": "draft_events_",
@@ -162,14 +210,47 @@ def is_example_ticket(problem: str) -> bool:
     return "- shipping_tier (" in problem
 
 
-def draft_all_tickets() -> None:
-    """Clear old drafts, run every check once, then draft a ticket for every problem found."""
-    for old in OUTPUT_FOLDER.glob("*.md"):
-        old.unlink()
-    for check, problems in describe_all(run_all_checks()).items():
-        skip = is_example_ticket if check == "field_gaps" else (lambda problem: False)
-        save_drafts(problems, PREFIXES[check], skip=skip)
+def replace_drafts(new_folder: Path) -> None:
+    """Put the drafts in new_folder in place of the old drafts, keeping the old drafts if anything fails.
 
+    The new drafts are copied next to the drafts folder, then the two folders are swapped by renaming,
+    so the drafts folder never holds a mix of old and new drafts. If the swap fails, the old folder is put back.
+    """
+    staging = OUTPUT_FOLDER.with_name(OUTPUT_FOLDER.name + ".new")
+    backup = OUTPUT_FOLDER.with_name(OUTPUT_FOLDER.name + ".old")
+    # A run stopped mid-swap leaves the old drafts in backup: put them back before anything else.
+    if backup.exists() and not OUTPUT_FOLDER.exists():
+        backup.rename(OUTPUT_FOLDER)
+    shutil.rmtree(staging, ignore_errors=True)
+    shutil.rmtree(backup, ignore_errors=True)
+    try:
+        shutil.copytree(new_folder, staging)
+        if OUTPUT_FOLDER.exists():
+            OUTPUT_FOLDER.rename(backup)
+        try:
+            staging.rename(OUTPUT_FOLDER)
+        except OSError:
+            if backup.exists():
+                backup.rename(OUTPUT_FOLDER)
+            raise
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    shutil.rmtree(backup, ignore_errors=True)
+
+
+def draft_all_tickets() -> None:
+    """Run every check once and draft a ticket for every problem found, replacing the old drafts.
+
+    New drafts are written to a temporary folder first, so if the checks or any draft fail,
+    the old drafts stay as they were.
+    """
+    problems_by_check = describe_all(run_all_checks())
+    with tempfile.TemporaryDirectory() as temporary:
+        new_folder = Path(temporary)
+        for check, problems in problems_by_check.items():
+            skip = is_example_ticket if check == "field_gaps" else (lambda problem: False)
+            save_drafts(problems, PREFIXES[check], skip=skip, folder=new_folder)
+        replace_drafts(new_folder)
 
 
 if __name__ == "__main__":
