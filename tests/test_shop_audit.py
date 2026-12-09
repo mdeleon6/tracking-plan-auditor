@@ -7,6 +7,7 @@ import pytest
 import plan
 import run_duck
 from ai_tickets import describe_all
+from checks import check_saved_results
 from samples import make_shop_db
 from settings import DEFAULTS
 
@@ -103,3 +104,7 @@ def test_checks_and_descriptions_use_the_thresholds_in_settings(results, monkeyp
 
     assert list(looser["field_gaps"]["field_name"]) == ["shipping_tier"]
     assert "below 0.95" in text
+
+
+def test_a_new_run_has_every_table_and_column_the_app_reads(results):
+    check_saved_results(results)

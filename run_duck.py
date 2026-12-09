@@ -19,7 +19,7 @@ from checks import (
     find_missing_days,
     find_type_mismatches,
 )
-from plan import check_locations, load_dependencies, load_events_plan, load_field_plan
+from plan import check_locations, load_dependencies, load_events_plan, load_field_plan, load_holidays
 from settings import load_settings
 
 ROOT = Path(__file__).parent
@@ -52,6 +52,7 @@ def run_all_checks_duckdb() -> dict:
     events = load_events_plan()
     plan = load_field_plan()
     dependencies = load_dependencies()
+    load_holidays()  # Used by the ticket descriptions, checked now so a bad calendar can't fail after the queries.
     check_locations(plan, "duckdb")
     typed = active_columns(plan)
     fields = typed[typed["required"] == "yes"]

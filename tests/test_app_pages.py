@@ -58,3 +58,25 @@ def test_every_ticket_group_has_a_label_and_a_draft_prefix():
     options = tickets.segmented_control[0].options
     assert len(options) == len(groups)
     assert "Coverage dips" in options
+
+
+def test_pages_ask_for_a_new_run_when_a_saved_run_is_too_old_to_read():
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    results["co_missing"] = results["co_missing"].drop(columns=["expected"])
+
+    for name in ("results", "tickets"):
+        page = AppTest.from_file(str(ROOT / "app_pages" / f"{name}.py"), default_timeout=60)
+        page.session_state["results"] = results
+        page.run()
+        assert not page.exception
+        assert "co_missing has no expected. Run the audit again." in page.error[0].value
+
+
+def test_pages_show_a_run_saved_before_pairs_carried_their_own_total():
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    results["co_missing"] = results["co_missing"].drop(columns=["total"])
+
+    assert not render_results(results).exception
+    tickets = AppTest.from_file(str(ROOT / "app_pages" / "tickets.py"), default_timeout=60)
+    tickets.session_state["results"] = results
+    assert not tickets.run().exception

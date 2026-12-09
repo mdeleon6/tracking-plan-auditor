@@ -1,9 +1,10 @@
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
 import ai_tickets
-from ai_tickets import find_severity, find_unsupported_numbers
+from ai_tickets import find_severity, find_unsupported_numbers, with_event_records
 
 
 def test_find_severity_reads_the_header():
@@ -60,3 +61,16 @@ def test_old_drafts_are_kept_when_drafting_fails(tmp_path, monkeypatch):
 
     assert [path.name for path in tmp_path.glob("*.md")] == ["draft_1.md"]
     assert (tmp_path / "draft_1.md").read_text(encoding="utf-8") == "old ticket"
+
+
+def test_each_pair_gets_its_events_record_count_over_the_whole_period():
+    co_missing = pd.DataFrame({"event_name": ["purchase", "add_to_cart"], "total": [7, 3]})
+    daily = pd.DataFrame(
+        {
+            "event_date": ["20201101", "20201102", "20201101"],
+            "event_name": ["purchase", "purchase", "add_to_cart"],
+            "event_count": ["4", "3", "5"],
+        }
+    )
+
+    assert list(with_event_records(co_missing, daily)["event_records"]) == [7, 5]

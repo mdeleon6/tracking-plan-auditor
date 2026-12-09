@@ -12,6 +12,7 @@ from build_sql import (
     co_missing_sql,
     daily_coverage_sql,
     field_coverage_sql,
+    ga4_schema_sql,
     items_coverage_per_event_sql,
     items_coverage_per_product_sql,
     value_type_sql,
@@ -30,7 +31,15 @@ from checks import (
     find_repeated_item_counts,
     find_type_mismatches,
 )
-from plan import SOURCE_LOCATIONS, check_locations, load_dependencies, load_events_plan, load_field_plan
+from plan import (
+    SOURCE_LOCATIONS,
+    check_ga4_columns,
+    check_locations,
+    load_dependencies,
+    load_events_plan,
+    load_field_plan,
+    load_holidays,
+)
 from run_duck import run_all_checks_duckdb
 from settings import load_settings
 
@@ -46,6 +55,17 @@ COVERAGE_COLUMNS = ["event_name", "field_name", "location", "coverage_rate", "me
 def query(name: str) -> pd.DataFrame:
     """Run one of the SQL files in queries/checks/."""
     return run_query(load_sql(QUERIES / name))
+
+
+def ga4_schema(settings: dict) -> dict[str, str]:
+    """Return each column path in the export tables being audited (e.g. geo.country) with its BigQuery type."""
+    columns = run_query(ga4_schema_sql(settings["table"], settings["start_date"], settings["end_date"]))
+    if columns.empty:
+        raise ValueError(
+            f"No tables match {settings['table']} between {settings['start_date']} and {settings['end_date']}. "
+            "Check the table and the dates in Setup."
+        )
+    return dict(zip(columns["field_path"], columns["data_type"], strict=True))
 
 
 def daily_event_counts() -> pd.DataFrame:
@@ -163,7 +183,9 @@ def run_all_checks() -> dict:
     events = load_events_plan()
     plan = load_field_plan()
     dependencies = load_dependencies()
+    load_holidays()  # Used by the ticket descriptions, checked now so a bad calendar can't fail after the queries.
     check_locations(plan, "bigquery")
+    check_ga4_columns(plan, ga4_schema(settings))
     daily = daily_event_counts()
     check_has_data(daily, settings["start_date"], settings["end_date"])
     repeated, checked = run_item_count_check(settings)

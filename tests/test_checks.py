@@ -3,6 +3,7 @@ import pytest
 
 from ai_tickets import find_unsupported_numbers
 from checks import (
+    RESULT_COLUMNS,
     audit_events,
     check_has_data,
     daily_field_coverage,
@@ -891,23 +892,42 @@ def linked_pairs(totals: list[int]) -> pd.DataFrame:
             "event_name": ["add_to_cart", "add_to_cart"],
             "field_a": ["value", "value"],
             "field_b": ["currency", "quantity"],
-            "missing_a": [200, 150],
+            "missing_a": [200, 180],
             "missing_b": [200, 150],
             "missing_both": [200, 150],
             "total": totals,
+            "event_records": [1000, 1000],
             "expected": [10.0, 8.0],
         }
     )
 
 
-def test_linked_pairs_name_the_records_checked_when_pairs_were_counted_on_different_records():
-    lines = describe_linked_pairs(linked_pairs([1000, 600]), "add_to_cart", {"value"})
+def test_linked_pairs_say_when_a_pair_was_counted_only_on_records_with_products():
+    lines = describe_linked_pairs(linked_pairs([1000, 900]), "add_to_cart", {"value"})
 
-    assert "currency: 200 of 1000 records checked for this pair (" in lines[0]
-    assert "quantity: 150 of 600 records checked for this pair (" in lines[1]
+    assert "and currency: 200 (" in lines[0]
+    assert "and quantity: 150 of the 900 add_to_cart records with products (" in lines[1]
 
 
-def test_linked_pairs_leave_the_count_out_when_every_pair_was_counted_on_the_same_records():
-    lines = describe_linked_pairs(linked_pairs([1000, 1000]), "add_to_cart", {"value"})
+def test_linked_pairs_say_it_even_when_the_only_pair_was_counted_on_records_with_products():
+    lines = describe_linked_pairs(linked_pairs([1000, 900]).iloc[[1]], "add_to_cart", {"value"})
 
-    assert "records checked" not in "".join(lines)
+    assert "of the 900 add_to_cart records with products" in lines[0]
+
+
+def test_linked_pairs_from_a_run_saved_before_pairs_had_a_total_still_describe():
+    old_run = linked_pairs([1000, 900]).drop(columns=["total", "event_records"])
+
+    lines = describe_linked_pairs(old_run, "add_to_cart", {"value"})
+
+    assert len(lines) == 2
+    assert "records with products" not in "".join(lines)
+
+
+def test_empty_results_carry_every_column_the_app_reads():
+    daily = pd.DataFrame({"event_date": ["20260101"], "event_name": ["purchase"], "event_count": [3]})
+    counts = pd.DataFrame(columns=["event_date", "event_name", "field_name", "present", "total"])
+
+    assert list(find_dependency_breaks(daily, None).columns) == RESULT_COLUMNS["dependency_breaks"]
+    assert list(find_coverage_drops(counts, []).columns) == RESULT_COLUMNS["coverage_drops"]
+    assert list(find_coverage_shifts(counts, []).columns) == RESULT_COLUMNS["coverage_shifts"]

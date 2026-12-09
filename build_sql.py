@@ -12,63 +12,27 @@ def item_present(field: str, field_type: str) -> str:
     return condition
 
 
-# The GA4 BigQuery export columns a plan field can name outside event_params and items, with the plan type each holds,
-# as in the GA4 sample export's INFORMATION_SCHEMA.COLUMN_FIELD_PATHS. A field must name one of these with the
-# matching type: any other name or type would make the queries fail.
-GA4_COLUMNS = {
-    "geo": {
-        "city": "string",
-        "continent": "string",
-        "country": "string",
-        "metro": "string",
-        "region": "string",
-        "sub_continent": "string",
-    },
-    "device": {
-        "advertising_id": "number",
-        "category": "string",
-        "is_limited_ad_tracking": "string",
-        "language": "string",
-        "mobile_brand_name": "string",
-        "mobile_marketing_name": "string",
-        "mobile_model_name": "string",
-        "mobile_os_hardware_model": "number",
-        "operating_system": "string",
-        "operating_system_version": "string",
-        "time_zone_offset_seconds": "number",
-        "vendor_id": "number",
-        "web_info.browser": "string",
-        "web_info.browser_version": "string",
-    },
-    "ecommerce": {
-        "purchase_revenue": "number",
-        "purchase_revenue_in_usd": "number",
-        "refund_value": "number",
-        "refund_value_in_usd": "number",
-        "shipping_value": "number",
-        "shipping_value_in_usd": "number",
-        "tax_value": "number",
-        "tax_value_in_usd": "number",
-        "total_item_quantity": "number",
-        "transaction_id": "string",
-        "unique_items": "number",
-    },
-    "top_level": {
-        "event_bundle_sequence_id": "number",
-        "event_previous_timestamp": "number",
-        "event_server_timestamp_offset": "number",
-        "event_timestamp": "number",
-        "event_value_in_usd": "number",
-        "platform": "string",
-        "stream_id": "number",
-        "user_first_touch_timestamp": "number",
-        "user_id": "string",
-        "user_pseudo_id": "string",
-    },
-}
+# The plan type each BigQuery column type holds. Other types (BOOL, DATE, STRUCT, ...) can't be planned as a field.
+PLAN_TYPES = {"STRING": "string", "INT64": "number", "FLOAT64": "number", "NUMERIC": "number", "BIGNUMERIC": "number"}
 
 # Field and event names go into the SQL as written, so they must be plain names: letters, digits and underscores.
 PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def ga4_schema_sql(table: str, start_date: str, end_date: str) -> str:
+    """Write SQL listing every column and nested field of the export tables in the date range, with its type.
+
+    Reads only table metadata, so it costs BigQuery's minimum charge, not a scan of the data.
+    """
+    dataset, name = table.rsplit(".", 1)
+    if name.endswith("*"):
+        prefix = name.removesuffix("*")
+        tables = f"table_name BETWEEN '{prefix}{start_date}' AND '{prefix}{end_date}'"
+    else:
+        tables = f"table_name = '{name}'"
+    return (
+        f"SELECT DISTINCT field_path, data_type FROM `{dataset}.INFORMATION_SCHEMA.COLUMN_FIELD_PATHS` WHERE {tables}"
+    )
 
 
 def ga4_column(location: str, field: str) -> str:
@@ -86,18 +50,22 @@ def ga4_column(location: str, field: str) -> str:
     return f"{location}.{name}"
 
 
-def ga4_field_problem(location: str, field: str, field_type: str) -> str | None:
-    """Return why the GA4 export can't hold a plan field as planned, or None if it can."""
-    if not PLAIN_NAME.fullmatch(str(field)):
-        return "not a plain name: use letters, digits and underscores only"
-    if location not in GA4_COLUMNS:
+def ga4_field_problem(location: str, field: str, field_type: str, schema: dict[str, str]) -> str | None:
+    """Return why the export can't hold a plan field as planned, or None if it can.
+
+    schema maps each column path in the export (e.g. geo.country, items.quantity) to its BigQuery type.
+    event_params keys are data, not columns, so any key is allowed: one never sent is reported as never seen.
+    """
+    if location == "event_params":
         return None
-    column = ga4_column(location, field).removeprefix(location + ".")
-    actual = GA4_COLUMNS[location].get(column)
+    path = f"items.{field}" if location == "items" else ga4_column(location, field)
+    actual = schema.get(path)
     if actual is None:
-        return f"{location} has no column {column}"
-    if actual != field_type:
-        return f"{location}.{column} holds a {actual}, not a {field_type}"
+        return f"the export has no column {path}"
+    if actual not in PLAN_TYPES:
+        return f"{path} holds {actual}, which the plan can't type as string or number"
+    if PLAN_TYPES[actual] != field_type:
+        return f"{path} holds a {PLAN_TYPES[actual]}, not a {field_type}"
     return None
 
 
@@ -148,18 +116,21 @@ def co_missing_sql(event: str, fields: list[tuple[str, str, str]]) -> str:
 
     Fields are (location, field_name, type). A pair with an items field is counted only on records with products,
     matching the coverage checks, which measure items fields on those records.
+    Each field's flag is named f0, f1, ... rather than after the field, so no field name can clash with an SQL
+    keyword, with another field differing only in case, or with has_products.
     """
     flags = ", ".join(
-        f"NOT ({field_present(location, field, field_type)}) AS {field}" for location, field, field_type in fields
+        f"NOT ({field_present(location, field, field_type)}) AS f{index}"
+        for index, (location, field, field_type) in enumerate(fields)
     )
-    on_items = {field for location, field, _ in fields if location == "items"}
+    on_items = {index for index, (location, _, _) in enumerate(fields) if location == "items"}
     blocks = []
-    for a, b in combinations([field for _, field, _ in fields], 2):
+    for a, b in combinations(range(len(fields)), 2):
         rows = "has_products" if {a, b} & on_items else "TRUE"
         blocks.append(
-            f"SELECT '{event}' AS event_name, '{a}' AS field_a, '{b}' AS field_b, "
-            f"COUNTIF({rows} AND {a}) AS missing_a, COUNTIF({rows} AND {b}) AS missing_b, "
-            f"COUNTIF({rows} AND {a} AND {b}) AS missing_both, COUNTIF({rows}) AS total FROM flags"
+            f"SELECT '{event}' AS event_name, '{fields[a][1]}' AS field_a, '{fields[b][1]}' AS field_b, "
+            f"COUNTIF({rows} AND f{a}) AS missing_a, COUNTIF({rows} AND f{b}) AS missing_b, "
+            f"COUNTIF({rows} AND f{a} AND f{b}) AS missing_both, COUNTIF({rows}) AS total FROM flags"
         )
     # Read the items column only when a pair needs it: it is the largest column, and BigQuery bills by bytes read.
     has_products = ", ARRAY_LENGTH(items) > 0 AS has_products" if on_items else ""

@@ -3,6 +3,7 @@
 import pandas as pd
 import streamlit as st
 
+from checks import check_saved_results
 from run_checks import DEMO, load_snapshot, run_all_checks
 from settings import SOURCES, load_settings, run_settings
 
@@ -44,6 +45,7 @@ if "results" not in st.session_state:
 
 results = st.session_state["results"]
 try:
+    check_saved_results(results)
     settings = run_settings(results)
 except ValueError as error:
     st.error(str(error), icon=":material/error:")

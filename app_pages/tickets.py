@@ -43,7 +43,7 @@ if "results" not in st.session_state:
 try:
     problems = describe_all(st.session_state["results"])
 except ValueError as error:
-    st.error(f"{error} Fix it, then run the audit again.", icon=":material/error:")
+    st.error(str(error), icon=":material/error:")
     st.stop()
 check = st.segmented_control("Check", list(LABELS), format_func=LABELS.get, default="events", required=True)
 not_run = st.session_state["results"].get("not_run", {})

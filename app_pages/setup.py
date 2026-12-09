@@ -5,19 +5,9 @@ from datetime import date, datetime
 import pandas as pd
 import streamlit as st
 
-from plan import check_columns, check_events_plan, check_field_plan, check_locations, plan_dir
+from plan import PLAN_CHECKS, check_locations, plan_dir
 from run_checks import DEMO
 from settings import MIN_FRACTION, SETTINGS_PATH, load_settings, settings_text
-
-
-# Checks on each plan file, run on upload so a file the audit can't use is never saved.
-def check_uploaded_fields(uploaded: pd.DataFrame) -> None:
-    """Check an uploaded field plan, and that its locations fit the data source in settings.toml."""
-    check_field_plan(uploaded)
-    check_locations(uploaded, load_settings()["source"])
-
-
-VALUE_CHECKS = {"events.csv": check_events_plan, "event_fields.csv": check_uploaded_fields}
 
 
 def to_date(text: str) -> date:
@@ -27,7 +17,6 @@ def to_date(text: str) -> date:
 
 def forget_results() -> None:
     """Drop results and drafts made with the old settings or plan, so nothing stale is shown."""
-    st.cache_data.clear()
     for key in ("results", "drafts"):
         st.session_state.pop(key, None)
 
@@ -158,12 +147,14 @@ for tab, file_name in zip(st.tabs(list(plan_files)), plan_files.values(), strict
         path = plan_dir() / file_name
         upload = None if DEMO else st.file_uploader(f"Replace {file_name}", type="csv", key=f"upload_{file_name}")
         if upload is not None:
-            uploaded = pd.read_csv(upload)
+            # Read as text, so values like calendar dates are checked as written, not as numbers.
+            uploaded = pd.read_csv(upload, dtype=str)
             problem = None
+            # The same checks the audit runs when it reads the file, so a file the audit can't use is never saved.
             try:
-                check_columns(uploaded, file_name)
-                if file_name in VALUE_CHECKS:
-                    VALUE_CHECKS[file_name](uploaded)
+                PLAN_CHECKS[file_name](uploaded)
+                if file_name == "event_fields.csv":
+                    check_locations(uploaded, load_settings()["source"])
             except ValueError as error:
                 problem = str(error)
             if problem:

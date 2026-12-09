@@ -9,7 +9,7 @@ from pathlib import Path
 import anthropic
 import pandas as pd
 
-from checks import split_low_days
+from checks import check_saved_results, split_low_days
 from describe import (
     describe_coverage_dips,
     describe_dependency_breaks,
@@ -123,8 +123,15 @@ def data_period(settings: dict) -> str:
     return format_stretch(start, end)
 
 
+def with_event_records(co_missing: pd.DataFrame, daily: pd.DataFrame) -> pd.DataFrame:
+    """Add each event's record count over the whole period, for comparing with the records each pair was counted on."""
+    records = daily.astype({"event_count": int}).groupby("event_name")["event_count"].sum()
+    return co_missing.assign(event_records=co_missing["event_name"].map(records))
+
+
 def describe_all(results: dict) -> dict[str, list[str]]:
     """Turn every check's results into problem descriptions, grouped by check, using the settings the checks ran with."""
+    check_saved_results(results)
     settings = run_settings(results)
     severities = load_event_severities()
     event_uses = load_event_uses()
@@ -133,12 +140,13 @@ def describe_all(results: dict) -> dict[str, list[str]]:
     period = data_period(settings)
     min_ratio = settings["low_day_ratio"]
     together, separate = split_low_days(results["low_days"], min_events=settings["low_day_min_events"])
+    co_missing = with_event_records(results["co_missing"], results["daily_event_counts"])
     return {
         "events": describe_event_audit(results["events"], severities, event_uses, period),
         "field_gaps": describe_field_gaps(
             results["field_gaps"],
             field_uses,
-            results["co_missing"],
+            co_missing,
             results["coverage_drops"],
             results["coverage_shifts"],
             period,
@@ -167,7 +175,7 @@ def describe_all(results: dict) -> dict[str, list[str]]:
         "coverage_dips": describe_coverage_dips(
             results["field_gaps"],
             field_uses,
-            results["co_missing"],
+            co_missing,
             results["coverage_drops"],
             results["coverage_shifts"],
             period,

@@ -93,10 +93,11 @@ def check_events_plan(plan: pd.DataFrame) -> None:
 
 
 def check_field_plan(plan: pd.DataFrame) -> None:
-    """Check the field plan's columns, names and values, and that each field is listed once per event.
+    """Check the field plan's columns, names and values, and that each active field is listed once per event.
 
-    The checks name a field by event and field name, so the same name planned in two locations
-    (e.g. transaction_id in event_params and in ecommerce) would be mixed together.
+    The checks name a field by event and field name, so the same name active in two locations
+    (e.g. transaction_id in event_params and in ecommerce) would be mixed together. Only active fields are
+    checked, so a field that moved can keep its old row as deprecated.
     """
     check_columns(plan, "event_fields.csv")
     check_names(plan, ["event_name", "field_name"], "event_fields.csv")
@@ -107,11 +108,12 @@ def check_field_plan(plan: pd.DataFrame) -> None:
             "event_fields.csv measures these fields per product, but only items fields have products: "
             f"{event_field_names(per_product)}. Set measured_per to event."
         )
-    repeated = plan[plan.duplicated(["event_name", "field_name"], keep=False)]
+    active = plan[plan["status"] == "active"]
+    repeated = active[active.duplicated(["event_name", "field_name"], keep=False)]
     if not repeated.empty:
         raise ValueError(
-            f"event_fields.csv lists these fields more than once for the same event: {event_field_names(repeated)}. "
-            "Keep one row per event and field."
+            f"event_fields.csv lists these active fields more than once for the same event: "
+            f"{event_field_names(repeated)}. Keep one active row per event and field."
         )
 
 
@@ -125,31 +127,37 @@ def check_locations(plan: pd.DataFrame, source: str) -> None:
             f"Use one of: {', '.join(sorted(allowed))}, or change source in settings.toml."
         )
     if source == "bigquery":
-        check_ga4_names(plan)
+        check_plain_names(plan)
 
 
-def check_ga4_names(plan: pd.DataFrame) -> None:
-    """Stop before any query runs when a field or event name would make the GA4 queries fail.
+def check_plain_names(plan: pd.DataFrame) -> None:
+    """Stop when an event or field name would break the GA4 queries, which use the names as written."""
+    for column in ("event_name", "field_name"):
+        odd = sorted({str(name) for name in plan[column] if not PLAIN_NAME.fullmatch(str(name))})
+        if odd:
+            raise ValueError(
+                f"event_fields.csv: the {column} column has names that are not plain names: {', '.join(odd)}. "
+                "Use letters, digits and underscores only."
+            )
 
-    Names go into the SQL as written, and fields outside event_params and items are read from GA4 export columns,
-    so each must name a real column holding the planned type.
+
+def check_ga4_columns(plan: pd.DataFrame, schema: dict[str, str]) -> None:
+    """Stop when an active field outside event_params names a column the export doesn't have, or has another type.
+
+    schema is the export's own column list, read from BigQuery, so this fits the sample and real exports alike.
+    Only active fields are queried, so deprecated and planned rows may name columns the export no longer has.
     """
-    odd_events = sorted({str(event) for event in plan["event_name"] if not PLAIN_NAME.fullmatch(str(event))})
-    if odd_events:
-        raise ValueError(
-            f"event_fields.csv has event names that are not plain names: {', '.join(odd_events)}. "
-            "Use letters, digits and underscores only."
-        )
-    rows = zip(plan["event_name"], plan["location"], plan["field_name"], plan["type"], strict=True)
+    active = plan[plan["status"] == "active"]
+    rows = zip(active["event_name"], active["location"], active["field_name"], active["type"], strict=True)
     problems = []
     for event, location, field, field_type in rows:
-        problem = ga4_field_problem(location, field, field_type)
+        problem = ga4_field_problem(location, field, field_type, schema)
         if problem:
             problems.append(f"{event}.{field} ({problem})")
     if problems:
         raise ValueError(
             f"event_fields.csv has fields the GA4 export can't hold as planned: {'; '.join(sorted(problems))}. "
-            "Use the GA4 column name and type, e.g. device_category (string) for device.category."
+            "Use the export's column name and type, e.g. device_category (string) for device.category."
         )
 
 
@@ -171,6 +179,24 @@ def check_dependencies(dependencies: pd.DataFrame) -> None:
     """Check the dependency file's columns, and that every row names both events."""
     check_columns(dependencies, "event_dependencies.csv")
     check_names(dependencies, ["event_name", "requires"], "event_dependencies.csv")
+
+
+def check_calendar(calendar: pd.DataFrame) -> None:
+    """Check the holiday calendar's columns, and that its dates are written YYYYMMDD, the form they are matched in."""
+    check_columns(calendar, "calendar.csv")
+    dates = calendar["date"].dropna().astype(str)
+    odd = sorted(set(dates[~dates.str.fullmatch(r"\d{8}")]))
+    if odd:
+        raise ValueError(f"calendar.csv: the date column has {', '.join(odd)}. Write dates as YYYYMMDD, e.g. 20201225.")
+
+
+# The check for each plan file, used when the audit reads the file and when a file is uploaded in Setup.
+PLAN_CHECKS = {
+    "events.csv": check_events_plan,
+    "event_fields.csv": check_field_plan,
+    "event_dependencies.csv": check_dependencies,
+    "calendar.csv": check_calendar,
+}
 
 
 def load_dependencies() -> pd.DataFrame | None:
@@ -198,14 +224,20 @@ def load_event_uses() -> dict[str, str]:
 
 
 def load_field_uses() -> dict[tuple[str, str], str]:
-    """Read what each field is used in, keyed by (event, field), leaving out fields with a blank used_in."""
-    plan = load_field_plan().dropna(subset=["used_in"])
+    """Read what each active field is used in, keyed by (event, field), leaving out fields with a blank used_in."""
+    plan = load_field_plan()
+    plan = plan[plan["status"] == "active"].dropna(subset=["used_in"])
     return dict(zip(zip(plan["event_name"], plan["field_name"], strict=True), plan["used_in"], strict=True))
 
 
 def load_holidays() -> dict[str, str]:
-    """Read the holiday calendar, keyed by date in YYYYMMDD format."""
-    calendar = pd.read_csv(plan_dir() / "calendar.csv", dtype={"date": str}).dropna(subset=["date", "name"])
+    """Read and check the holiday calendar, keyed by date in YYYYMMDD format, or return no holidays if there is none."""
+    path = plan_dir() / "calendar.csv"
+    if not path.exists():
+        return {}
+    calendar = pd.read_csv(path, dtype={"date": str})
+    check_calendar(calendar)
+    calendar = calendar.dropna(subset=["date", "name"])
     observed = calendar["observed"].fillna("")
     labels = calendar["name"].where(observed == "", calendar["name"] + ": " + observed)
     return dict(zip(calendar["date"], labels, strict=True))

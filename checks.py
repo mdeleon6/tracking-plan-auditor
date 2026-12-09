@@ -3,6 +3,32 @@
 import pandas as pd
 from scipy.stats import binom, hypergeom
 
+# The columns of the tables the checks return, which the app and ticket descriptions read.
+# Empty tables carry them too, so every run has the same shape.
+COVERAGE_DROP_COLUMNS = ["event_date", "present", "total", "coverage", "chance", "event_name", "field_name", "typical"]
+COVERAGE_SHIFT_COLUMNS = [
+    "event_date",
+    "present",
+    "total",
+    "coverage",
+    "before",
+    "after",
+    "chance",
+    "event_name",
+    "field_name",
+]
+DEPENDENCY_BREAK_COLUMNS = [
+    "event_name",
+    "requires",
+    "reason",
+    "event_date",
+    "event_count",
+    "required_count",
+    "event_total",
+    "required_total",
+    "chance",
+]
+
 
 def check_has_data(daily: pd.DataFrame, start_date: str, end_date: str) -> None:
     """Stop the audit if no events fall between the dates, since every check would report false problems."""
@@ -65,7 +91,7 @@ def find_coverage_drops(
 ) -> pd.DataFrame:
     """Return days when an event field's coverage is more than max_drop below typical and too low to be chance, after a Bonferroni correction."""
     if not fields:
-        return pd.DataFrame(columns=["event_date", "event_name", "field_name", "present", "total", "coverage"])
+        return pd.DataFrame(columns=COVERAGE_DROP_COLUMNS)
     drops = []
     tests = 0
     for event, field in fields:
@@ -91,7 +117,7 @@ def find_coverage_shifts(
 ) -> pd.DataFrame:
     """Return days when an event field's coverage is more than max_drop below the previous window days combined and too low to be chance, after a Bonferroni correction."""
     if not fields:
-        return pd.DataFrame(columns=["event_name", "event_date", "field_name", "present", "total", "coverage"])
+        return pd.DataFrame(columns=COVERAGE_SHIFT_COLUMNS)
     shifts = []
     tests = 0
     for event, field in fields:
@@ -155,7 +181,7 @@ def find_dependency_breaks(daily: pd.DataFrame, dependencies: pd.DataFrame | Non
     The test is corrected for the number of days and pairs checked. A plan with no dependencies has none to break.
     """
     if dependencies is None:
-        return pd.DataFrame(columns=["event_date", "event_name", "requires", "reason", "event_count", "required_count"])
+        return pd.DataFrame(columns=DEPENDENCY_BREAK_COLUMNS)
     counts = daily[["event_date", "event_name", "event_count"]].astype({"event_count": int})
     rows = dependencies.merge(counts[["event_date"]].drop_duplicates(), how="cross")
     rows = rows.merge(counts, on=["event_date", "event_name"], how="left")
@@ -204,3 +230,45 @@ def split_low_days(low: pd.DataFrame, min_events: int = 5) -> tuple[pd.DataFrame
     together = low[events_per_day >= min_events]
     separate = low[events_per_day < min_events]
     return together, separate
+
+
+# The tables in a run's results and the columns the app and ticket descriptions read from each.
+# A pair's total is left out: runs saved before pairs carried one are still described, without the note it adds.
+RESULT_COLUMNS = {
+    "field_gaps": ["event_name", "field_name", "location", "measured_per", "coverage_rate", "never_seen"],
+    "co_missing": ["event_name", "field_a", "field_b", "missing_a", "missing_b", "missing_both", "expected", "chance"],
+    "coverage_drops": COVERAGE_DROP_COLUMNS,
+    "coverage_shifts": COVERAGE_SHIFT_COLUMNS,
+    "type_mismatches": [
+        "event_date",
+        "event_name",
+        "field_name",
+        "text_values",
+        "number_values",
+        "total",
+        "type",
+        "wrong_type",
+        "empty_values",
+    ],
+    "dependency_breaks": DEPENDENCY_BREAK_COLUMNS,
+    "repeated_item_counts": ["event_name", "items_in_event", "events", "total", "share", "max_items"],
+    "daily_event_counts": ["event_date", "event_name", "event_count"],
+    "low_days": ["event_date", "event_name", "event_count", "weekday", "typical", "ratio"],
+}
+OTHER_RESULTS = ["events", "missing_days", "item_count_events_checked"]
+
+
+def check_saved_results(results: dict) -> None:
+    """Stop with a clear message when a saved run lacks a table or column the app reads, as a run saved by an older version can."""
+    for key in [*RESULT_COLUMNS, *OTHER_RESULTS]:
+        if key not in results:
+            raise ValueError(
+                f"This run was saved by an older version of the auditor and has no {key}. Run the audit again."
+            )
+    for key, columns in RESULT_COLUMNS.items():
+        missing = [column for column in columns if column not in results[key].columns]
+        if missing:
+            raise ValueError(
+                f"This run was saved by an older version of the auditor: {key} has no {', '.join(missing)}. "
+                "Run the audit again."
+            )
