@@ -328,6 +328,43 @@ def test_a_session_run_made_with_the_same_inputs_is_kept(plan_copy):
     assert page.session_state["drafts"] == {"events_1": "A draft"}
 
 
+def test_a_newer_run_made_with_other_inputs_is_replaced_by_this_tabs_run(plan_copy):
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    older = AppTest.from_function(keep_a_run, args=(results, "older")).run()
+    events = plan_copy / "events.csv"
+    original = events.read_bytes()
+
+    # Another tab runs on other plan files, then they are changed back, so the older tab's run matches again.
+    events.write_bytes(original + b"\n")
+    assert not AppTest.from_function(keep_a_run, args=(results, "newer")).run().exception
+    events.write_bytes(original)
+
+    script = AppTest.from_function(draft_and_save, args=("events_1",))
+    for key in ("results", "drafts", "ran_at", "inputs", "run_id"):
+        script.session_state[key] = older.session_state[key]
+    script = script.run()
+
+    assert not script.exception
+    assert script.session_state["kept"] is True
+    assert last_run.read_saved()["run_id"] == older.session_state["run_id"]
+    assert new_session().session_state["drafts"] == {"events_1": "Draft events_1"}
+
+
+def test_a_newer_run_is_kept_while_the_inputs_cant_be_read(plan_copy, monkeypatch):
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    older = AppTest.from_function(keep_a_run, args=(results, "older")).run()
+    newer = AppTest.from_function(keep_a_run, args=(results, "newer")).run()
+    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda: None)
+
+    script = AppTest.from_function(draft_and_save, args=("events_1",))
+    for key in ("results", "drafts", "ran_at", "inputs", "run_id"):
+        script.session_state[key] = older.session_state[key]
+    script = script.run()
+
+    assert script.session_state["kept"] is False
+    assert last_run.read_saved()["run_id"] == newer.session_state["run_id"]
+
+
 def test_a_newer_run_that_failed_to_save_replaces_the_older_one_with_its_first_draft(plan_copy):
     from datetime import timedelta
 
@@ -359,28 +396,55 @@ def test_other_files_in_the_plan_folder_do_not_change_the_fingerprint(plan_copy)
 
 
 def keep_a_run_that_cant_be_fingerprinted(results: dict) -> None:
-    """Run in a session: keep a run whose inputs couldn't be read, then load the next page."""
+    """Run in a session: keep a run whose inputs couldn't be read, then on each later page load check it."""
     import streamlit as st
 
     import last_run
 
-    if "message" not in st.session_state:
-        try:
-            last_run.remember(results, None)
-        except OSError as error:
-            st.session_state["message"] = str(error)
-    last_run.restore()
+    if "message" in st.session_state:
+        last_run.restore()
+        return
+    try:
+        last_run.remember(results, None)
+    except OSError as error:
+        st.session_state["message"] = str(error)
 
 
-def test_a_run_that_cant_be_fingerprinted_stays_unsaved_while_the_inputs_cant_be_read(plan_copy, monkeypatch):
+def test_a_run_that_cant_be_fingerprinted_is_shown_once_and_never_saved(plan_copy, monkeypatch):
     monkeypatch.setattr(last_run, "inputs_fingerprint", lambda: None)
     page = AppTest.from_function(keep_a_run_that_cant_be_fingerprinted, args=(pickle.loads(SNAPSHOT.read_bytes()),))
-    page = page.run().run()
+    page = page.run()
 
     assert not page.exception
     assert page.session_state["message"].startswith("the settings or tracking plan files couldn't be read")
     assert "results" in page.session_state
+
+    page = page.run()
+
+    assert not page.exception
+    assert "results" not in page.session_state
     assert not last_run.LAST_RUN.exists()
+
+
+def test_a_run_is_hidden_while_the_inputs_cant_be_read_and_comes_back_once_they_can(plan_copy, monkeypatch):
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    assert not AppTest.from_function(save_a_run_with_a_draft, args=(results,)).run().exception
+    page = new_session()
+    assert "results" in page.session_state
+
+    # E.g. the DuckDB file is being rebuilt: the run can't be checked against it, so it isn't shown as current.
+    fingerprint = last_run.inputs_fingerprint
+    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda: None)
+    page = page.run()
+
+    assert not page.exception
+    assert "results" not in page.session_state
+    assert last_run.LAST_RUN.exists()
+
+    monkeypatch.setattr(last_run, "inputs_fingerprint", fingerprint)
+    page = page.run()
+
+    assert page.session_state["drafts"] == {"events_1": "A drafted ticket"}
 
 
 def test_a_run_that_cant_be_fingerprinted_is_dropped_once_the_inputs_can_be_read(plan_copy):

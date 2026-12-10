@@ -1,9 +1,10 @@
 """Keep the last audit run and its ticket drafts on disk, so a browser refresh or an app restart doesn't lose them.
 
 The file holds the run's results (aggregates only), the drafts, when it ran, an id for the run, and a fingerprint of
-the settings, plan files and DuckDB database it used. A run whose fingerprint no longer matches is dropped, from the
-session and the file, so a run made with other settings, plan files or data is never shown, even when they were
-changed outside the app.
+the settings, plan files and DuckDB database it used. A run is only shown while its fingerprint matches theirs now, so
+a run made with other settings, plan files or data is never shown, even when they were changed outside the app. One
+that no longer matches stays in the file, so changing them back brings it and its drafts back; the next run replaces
+it.
 """
 
 import contextlib
@@ -183,8 +184,10 @@ def save(new_run: bool = False) -> bool:
     """Write the session's run and drafts to the file, replacing it in one step so a crash never leaves half a file.
 
     Another browser tab may have saved a newer run since this tab's run was made. Unless this is a new run, that run is
-    kept and False returned, instead of being replaced with this tab's older one. Drafts another tab saved for the same
-    run are added to this tab's, so neither tab's drafts are lost.
+    kept and False returned, instead of being replaced with this tab's older one, as long as it was made with the
+    settings, plan files and data there are now (or they can't be read to tell). A newer run made with others can't be
+    shown, so this tab's run replaces it. Drafts another tab saved for the same run are added to this tab's, so neither
+    tab's drafts are lost.
     A session whose run can't be saved (see can_save) returns False: one made before runs were saved, or one whose
     settings and plan files couldn't be read to fingerprint it, which could never be checked when brought back.
     """
@@ -203,10 +206,13 @@ def save(new_run: bool = False) -> bool:
                     if saved["run_id"] == st.session_state["run_id"]:
                         for key, draft in saved["drafts"].items():
                             st.session_state["drafts"].setdefault(key, draft)
-                    # A saved run made after this tab's is newer, and kept. One made before it is older: this tab's
-                    # run failed to save over it (e.g. the lock was busy), so it does now.
+                    # A saved run made after this tab's is newer, and kept, unless it was made with other inputs, so
+                    # it can't be shown. One made before it is older: this tab's run failed to save over it (e.g. the
+                    # lock was busy), so it does now.
                     elif saved["ran_at"] > st.session_state["ran_at"]:
-                        return False
+                        inputs = inputs_fingerprint()
+                        if inputs is None or saved["inputs"] == inputs:
+                            return False
             with open(partial, "wb") as f:
                 pickle.dump({key: st.session_state[key] for key in KEYS}, f)
             os.replace(partial, LAST_RUN)
@@ -251,17 +257,19 @@ def restore() -> None:
     then failed) is dropped from the session. A session without a run then loads the saved one, unless it was made
     with other inputs or can't be read. One made with other inputs stays on disk, so changing them back (e.g.
     switching the source and back) brings it and its paid drafts back; the next run replaces it. An unreadable file
-    is deleted. While the inputs can't be read (the run would fail too), nothing changes.
-    A session's run with no fingerprint (its inputs couldn't be read when it ran) can't be checked, and isn't saved,
-    so it is dropped as soon as the inputs can be read again.
+    is deleted. While the inputs can't be read (the run would fail too), the session's run can't be checked, so it is
+    dropped from the session and nothing is loaded; the saved run stays on disk and comes back once they can be read.
+    A session's run with no fingerprint (its inputs couldn't be read when it ran) can't be checked either, and isn't
+    saved, so it is dropped on the next page load.
     """
     if DEMO:
         return
     if "results" in st.session_state:
         inputs = inputs_fingerprint()
-        if inputs is None or st.session_state.get("inputs") == inputs:
+        if inputs is not None and st.session_state.get("inputs") == inputs:
             return
-        # Made with other inputs, or with inputs that couldn't be read when it ran, so it can't be shown as current.
+        # Made with other inputs, or with inputs that couldn't be read when it ran or can't be read now, so it can't be
+        # shown as current.
         drop_from_session()
     if not LAST_RUN.exists():
         return

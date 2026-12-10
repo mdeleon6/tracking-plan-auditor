@@ -972,6 +972,20 @@ def test_saving_a_threshold_drops_the_run_made_with_the_old_one(tmp_path, monkey
     assert "results" not in page.session_state
 
 
+def test_saving_while_the_inputs_cant_be_read_doesnt_say_the_run_is_kept(tmp_path, monkeypatch):
+    import last_run
+
+    page, _ = setup_page_with_a_matching_run(tmp_path, monkeypatch)
+    # E.g. the DuckDB file is missing, so the run can't be checked against the new settings.
+    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda: None)
+    next(box for box in page.number_input if box.label == "Required field coverage").set_value(0.9)
+
+    page = save_settings(page)
+
+    assert page.success[0].value == "Settings saved. Run the audit again on the Results page."
+    assert "results" not in page.session_state
+
+
 def keep_a_run_with_a_draft(results: dict) -> None:
     """Run in a session: keep a run made with the current settings, and a paid draft, as the Tickets page does."""
     import streamlit as st
