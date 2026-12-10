@@ -25,6 +25,7 @@ from checks import (
     covered_dates_hint,
     find_coverage_drops,
     find_coverage_shifts,
+    find_days_without_data,
     find_dependency_breaks,
     find_field_gaps,
     find_linked_gaps,
@@ -257,8 +258,8 @@ def load_snapshot() -> dict:
         return pickle.load(f)
 
 
-if __name__ == "__main__":
-    results = run_all_checks()
+def print_summary(results: dict) -> None:
+    """Print how many problems each check found, for running the audit from the terminal."""
     print("Planned events never received:", sorted(results["events"]["missing_in_data"]))
     print("Events not in the plan:", sorted(results["events"]["not_in_plan"]))
     print("Deprecated events still firing:", sorted(results["events"]["deprecated_still_firing"]))
@@ -269,7 +270,16 @@ if __name__ == "__main__":
     print("Type mismatch days:", len(results["type_mismatches"]))
     print("Dependency breaks:", len(results["dependency_breaks"]))
     print("Events with repeated product counts:", sorted(results["repeated_item_counts"]["event_name"]))
-    print("Missing days:", {event: len(days) for event, days in results["missing_days"].items()})
+    settings = results["settings"]
+    no_data = find_days_without_data(results["daily_event_counts"], settings["start_date"], settings["end_date"])
+    print("Days with no data at all:", len(no_data))
+    missing = {event: len(days) for event, days in results["missing_days"].items()}
+    print("Missing days while other events arrived:", missing)
     print("Low days:", len(results["low_days"]))
+
+
+if __name__ == "__main__":
+    results = run_all_checks()
+    print_summary(results)
     if "--snapshot" in sys.argv:
         save_snapshot(results)

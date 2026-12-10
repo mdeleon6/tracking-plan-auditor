@@ -1,6 +1,8 @@
 import pytest
 
 from build_sql import (
+    check_billing_project,
+    check_table,
     co_missing_sql,
     daily_coverage_sql,
     field_coverage_sql,
@@ -241,10 +243,65 @@ def test_location_prefixes_are_matched_ignoring_case():
     assert ga4_field_problem("device", "DEVICE_WEB_INFO_BROWSER", "string", SAMPLE_SCHEMA) is None
 
 
-def test_the_table_must_be_a_dataset_wildcard():
-    for table in ("events_*", "project.dataset.events_20210131"):
-        with pytest.raises(ValueError, match="must name the dataset and end in"):
-            ga4_schema_sql(table, "20201101", "20210131")
+@pytest.mark.parametrize(
+    "table",
+    [
+        "",
+        "events_*",
+        "project.dataset.events_20210131",
+        '"project.dataset.events_*"',  # Stray quotes, as typed into Setup.
+        "`project.dataset.events_*`",
+        "project.data set.events_*",
+        "project.dataset.events_'*",
+        "My-Project.dataset.events_*",
+        "project.dataset.events_*.extra*",
+        "proj.dataset.events_*",  # A project ID has at least 6 characters.
+    ],
+)
+def test_the_table_must_be_a_dataset_wildcard(table):
+    with pytest.raises(ValueError, match="must name the dataset and end in"):
+        ga4_schema_sql(table, "20201101", "20210131")
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_*",
+        "dataset.events_*",  # Without a project, BigQuery reads it from the billing project.
+        "example.com:my-project.analytics_123.events_*",
+        "my-project.analytics_123.events_intraday_*",
+    ],
+)
+def test_dataset_wildcards_are_accepted(table):
+    check_table(table)
+
+
+@pytest.mark.parametrize(
+    "project",
+    ["tracking-auditor-513612", "abcdef", "a" * 30, "example.com:my-project", "my-project-123"],
+)
+def test_google_cloud_project_ids_are_accepted(project):
+    check_billing_project(project)
+
+
+@pytest.mark.parametrize(
+    ("project", "problem"),
+    [
+        ("", "^Enter the billing project"),
+        ("   ", "^Enter the billing project"),
+        ('""', r"^The billing project '\"\"' isn't a Google Cloud project ID: 6 to 30"),
+        ("abcde", "isn't a Google Cloud project ID"),
+        ("a" * 31, "isn't a Google Cloud project ID"),
+        ("My-Project", "isn't a Google Cloud project ID"),
+        ("1project", "isn't a Google Cloud project ID"),
+        ("my-project-", "isn't a Google Cloud project ID"),
+        ("my project", "isn't a Google Cloud project ID"),
+        ("my_project", "isn't a Google Cloud project ID"),
+    ],
+)
+def test_a_billing_project_that_isnt_a_project_id_stops_with_a_clear_message(project, problem):
+    with pytest.raises(ValueError, match=problem):
+        check_billing_project(project)
 
 
 def test_ga4_schema_sql_reads_the_columns_of_the_table_a_wildcard_scan_uses():

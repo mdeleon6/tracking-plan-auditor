@@ -192,12 +192,20 @@ def test_duckdb_data_with_no_readable_event_dates_says_so(tmp_path):
         assert run_duck.duck.data_dates(con) is None
 
 
-@pytest.mark.parametrize("project", ["", "  "])
-def test_a_bigquery_run_without_a_billing_project_says_to_set_it(monkeypatch, project):
+@pytest.mark.parametrize(
+    ("project", "problem"),
+    [
+        ("", r"^Enter the billing project: .* Fix it in Setup\.$"),
+        ("  ", r"^Enter the billing project: .* Fix it in Setup\.$"),
+        # Written into settings.toml by hand with quotes inside, as happened when "" was typed into Setup.
+        ('""', r"^The billing project '\"\"' isn't a Google Cloud project ID: .* Fix it in Setup\.$"),
+    ],
+)
+def test_a_bigquery_run_without_a_valid_billing_project_says_to_fix_it(monkeypatch, project, problem):
     monkeypatch.setattr(bq, "load_settings", lambda: DEFAULTS | {"billing_project": project})
     monkeypatch.setattr(bq.bigquery, "Client", None)  # Never reached: the message comes before any query.
 
-    with pytest.raises(ValueError, match=r"^No billing project is set\. Enter the Google Cloud project"):
+    with pytest.raises(ValueError, match=problem):
         bq.run_query("SELECT 1")
 
 

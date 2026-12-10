@@ -401,7 +401,7 @@ def test_describes_low_days_for_one_event():
     assert "- Nov 5, 2020: 26 events, typical 54, 48.1% of typical" in problem
     assert problem.count("This event was also below threshold") == 1
     assert "Dec 24, 2020, Dec 25, 2020." in problem
-    assert "This event also has days with no data at all: Dec 1, 2020 to Dec 2, 2020." in problem
+    assert "This event also has days with no rows while other events arrived: Dec 1, 2020 to Dec 2, 2020." in problem
     assert "Date ranges are not checked against the calendar." in problem
     assert "Used in, according to the tracking plan: orders, revenue." in problem
     assert "covered in a separate missing-day ticket" in problem
@@ -1066,3 +1066,19 @@ def test_no_data_message_tells_dates_outside_the_data_to_move_and_dates_in_a_gap
     assert no_data_message("20201205", "20201220", covered).endswith(
         "The data runs from Nov 1, 2020 to Jan 31, 2021, with a gap over those dates: pick dates in Setup that have data."
     )
+
+
+def test_the_terminal_summary_counts_days_with_no_data_at_all(capsys):
+    import pickle
+
+    from run_checks import SNAPSHOT, print_summary
+
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    daily = results["daily_event_counts"]
+    results["daily_event_counts"] = daily[~daily["event_date"].isin(["20201201", "20201202"])]
+
+    print_summary(results)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert "Days with no data at all: 2" in lines
+    assert any(line.startswith("Missing days while other events arrived: {") for line in lines)

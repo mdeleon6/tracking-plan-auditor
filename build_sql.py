@@ -21,15 +21,36 @@ PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 COLUMN_PATH = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 
 
+# A Google Cloud project ID: 6 to 30 lowercase letters, digits and hyphens, starting with a letter and not ending with
+# a hyphen. Older projects may have a domain in front, as in example.com:my-project.
+PROJECT_ID = r"(?:[a-z0-9][a-z0-9.-]*[a-z0-9]:)?[a-z][a-z0-9-]{4,28}[a-z0-9]"
+# A dataset's daily export tables: an optional project, the dataset (letters, digits and underscores), then the
+# tables' shared start and *. The name goes into the SQL inside backticks and quotes, so it can hold neither.
+WILDCARD_TABLE = re.compile(rf"(?:{PROJECT_ID}\.)?[A-Za-z0-9_]{{1,1024}}\.[\w -]*\*")
+
+
 def check_table(table: str) -> None:
     """Stop with a clear message unless the table is a dataset's daily export tables, like project.dataset.events_*.
 
     Every scan picks the days with _TABLE_SUFFIX, which only a wildcard table has.
     """
-    if "." not in table or not table.endswith("*"):
+    if not WILDCARD_TABLE.fullmatch(table):
         raise ValueError(
             f"The GA4 export table {table!r} must name the dataset and end in *, e.g. project.dataset.events_*, "
-            "so the audit dates pick the daily tables."
+            "so the audit dates pick the daily tables. The project is a Google Cloud project ID (6 to 30 lowercase "
+            "letters, digits and hyphens), the dataset letters, digits and underscores, and nothing is in quotes."
+        )
+
+
+def check_billing_project(project: str) -> None:
+    """Stop with a clear message unless the billing project is a Google Cloud project ID, so a typo or stray quotes
+    are caught before BigQuery is asked."""
+    if not project.strip():
+        raise ValueError("Enter the billing project: the Google Cloud project charged for the queries.")
+    if not re.fullmatch(PROJECT_ID, project):
+        raise ValueError(
+            f"The billing project {project!r} isn't a Google Cloud project ID: 6 to 30 lowercase letters, digits and "
+            "hyphens, starting with a letter and not ending with a hyphen, e.g. my-project-123."
         )
 
 

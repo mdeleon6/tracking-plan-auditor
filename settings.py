@@ -11,11 +11,12 @@ SETTINGS_PATH = APP_FOLDER / "settings.toml"
 # Used when settings.toml predates a setting, so older settings files keep working.
 DEFAULTS = {
     "min_records_per_day": 1,
-    # GA4 can update a day's export table for up to 72 hours after the day ends.
-    "loading_days": 3,
+    # GA4 can update a day's export table for up to 72 hours after the day ends, so 4 days before today is the last
+    # day it has in full.
+    "last_complete_days_ago": 4,
     "source": "bigquery",
     # Empty until set in Setup, so a settings file written for DuckDB alone still opens. A BigQuery run is refused
-    # with a clear message until the table is set (see check_table).
+    # with a clear message until both are set (see check_table and check_billing_project).
     "table": "",
     "billing_project": "",
     "database": "samples/shop.duckdb",
@@ -56,10 +57,10 @@ duckdb_plan_dir = {duckdb_plan_dir}
 duckdb_start_date = {duckdb_start_date}
 duckdb_end_date = {duckdb_end_date}
 
-# How many days a day's data keeps arriving after the day ends. The end dates must be days whose data has finished
-# arriving, so a partly loaded day isn't reported as missing data; today is never one. GA4 can update a day's table
-# for up to 3 days (72 hours). 0 means a day is complete once it ends; at most 365.
-loading_days = {loading_days}
+# The last day whose data is fully listed, as days before today: 1 is yesterday, and at most 365. The end dates must
+# be on or before it, so a day whose data is still loading isn't reported as missing data. GA4 can update a day's
+# table for up to 3 days (72 hours) after it ends, so its last fully listed day is 4 days before today.
+last_complete_days_ago = {last_complete_days_ago}
 
 # Days with fewer records than this are skipped by the daily coverage check.
 min_records_per_day = {min_records_per_day}
@@ -98,9 +99,9 @@ FRACTION_SETTINGS = ("min_coverage", "max_drop", "alpha", "low_day_ratio", "repe
 COUNT_SETTINGS = ("min_records_per_day", "shift_window_days", "low_day_min_events")
 # Smallest share a threshold can be set to; settings_text keeps 4 decimals, so anything smaller would save as 0.
 MIN_FRACTION = 0.0001
-# Most loading_days can be: a year is far past any warehouse's loading delay, and a much larger number would take
-# the latest end date before the first day a date can hold.
-MAX_LOADING_DAYS = 365
+# Most last_complete_days_ago can be: a year is far past any warehouse's loading delay, and a much larger number would
+# take the last fully listed day before the first day a date can hold.
+MAX_DAYS_AGO = 365
 THRESHOLD_SETTINGS = (
     "min_coverage",
     "max_drop",
@@ -137,10 +138,10 @@ def check_thresholds(values: dict) -> None:
         value = values[key]
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(f"{key} in settings.toml must be a whole number of 1 or more, not {value!r}.")
-    value = values["loading_days"]
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_LOADING_DAYS:
+    value = values["last_complete_days_ago"]
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_DAYS_AGO:
         raise ValueError(
-            f"loading_days in settings.toml must be a whole number from 0 to {MAX_LOADING_DAYS}, not {value!r}."
+            f"last_complete_days_ago in settings.toml must be a whole number from 1 to {MAX_DAYS_AGO}, not {value!r}."
         )
 
 
@@ -208,18 +209,19 @@ def check_dates(values: dict, written: set[str]) -> None:
             raise ValueError(f"{line(start_key)} in settings.toml is after {line(end_key)}.")
     # A day that is still loading has only part of its data, so the audit would report false gaps on it.
     end_key = f"{values['source']}_end_date"
-    latest = latest_end_date(values["loading_days"])
+    latest = latest_end_date(values["last_complete_days_ago"])
     if values[end_key] > f"{latest:%Y%m%d}":
+        days_ago = "loading_days" if "loading_days" in written else "last_complete_days_ago"
         raise ValueError(
-            f"{line(end_key)} in settings.toml is after {latest:%b} {latest.day}, {latest.year}: later days' data "
-            f"may still be arriving (loading_days = {values['loading_days']}). "
-            "Set an earlier end date, or fewer loading days."
+            f"{line(end_key)} in settings.toml is after {latest:%b} {latest.day}, {latest.year}, the last fully listed "
+            f"day ({days_ago} in settings.toml): later days' data may still be arriving. Set an earlier end date, "
+            f"or a smaller {days_ago}."
         )
 
 
-def latest_end_date(loading_days: int) -> date:
-    """Return the last day the audit can end on: the latest day that ended more than loading_days days ago."""
-    return date.today() - timedelta(days=loading_days + 1)
+def latest_end_date(days_ago: int) -> date:
+    """Return the last day the audit can end on: the last fully listed day, days_ago days before today."""
+    return date.today() - timedelta(days=days_ago)
 
 
 def with_source_settings(values: dict) -> dict:
@@ -260,6 +262,23 @@ def load_settings() -> dict:
     return checked_settings(written)
 
 
+def with_days_ago(written: dict) -> dict:
+    """Turn loading_days, which older settings files have, into last_complete_days_ago: the days a day's data kept
+    arriving after it ended, so one more day back. A file with both stops with a clear message."""
+    if "loading_days" not in written:
+        return written
+    if "last_complete_days_ago" in written:
+        raise ValueError(
+            "settings.toml has both loading_days and last_complete_days_ago: keep only last_complete_days_ago."
+        )
+    value = written["loading_days"]
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < MAX_DAYS_AGO:
+        raise ValueError(
+            f"loading_days in settings.toml must be a whole number from 0 to {MAX_DAYS_AGO - 1}, not {value!r}."
+        )
+    return {key: item for key, item in written.items() if key != "loading_days"} | {"last_complete_days_ago": value + 1}
+
+
 def check_settings_text(text: str) -> None:
     """Stop with the message load_settings would give if this text were saved as settings.toml, so Setup never saves
     settings that every page would then refuse."""
@@ -269,7 +288,7 @@ def check_settings_text(text: str) -> None:
 def checked_settings(written: dict) -> dict:
     """Fill in defaults for any setting written lacks, and check them all."""
     check_plain_settings(written)
-    values = DEFAULTS | written
+    values = DEFAULTS | with_days_ago(written)
     check_thresholds(values)
     values = with_source_settings(values)
     check_dates(values, set(written))
@@ -291,5 +310,5 @@ def settings_text(settings: dict) -> str:
     settings = with_source_settings(settings)
     values = {key: toml_text(str(settings[key])) for key in TEXT_SETTINGS}
     values |= {key: round(float(settings[key]), 4) for key in FRACTION_SETTINGS}
-    values |= {key: int(settings[key]) for key in (*COUNT_SETTINGS, "loading_days")}
+    values |= {key: int(settings[key]) for key in (*COUNT_SETTINGS, "last_complete_days_ago")}
     return TEMPLATE.format(**values)

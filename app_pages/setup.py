@@ -7,7 +7,7 @@ import pandas as pd
 import streamlit as st
 
 import last_run
-from build_sql import check_table
+from build_sql import check_billing_project, check_table
 from plan import (
     PLAN_CHECKS,
     check_dependency_events,
@@ -22,7 +22,7 @@ from run_checks import DEMO
 from run_duck import check_database
 from settings import (
     APP_FOLDER,
-    MAX_LOADING_DAYS,
+    MAX_DAYS_AGO,
     MIN_FRACTION,
     SETTINGS_PATH,
     SOURCES,
@@ -177,6 +177,21 @@ source = st.segmented_control(
     disabled=DEMO,
     help="BigQuery reads a GA4 export. DuckDB reads a database file with one table per event.",
 )
+# Outside the form too, so the latest day the date picker offers follows it straight away. The saved value is part of
+# the key, so the box reloads when settings.toml changes.
+days_ago = st.number_input(
+    "Last fully listed day: days before today",
+    min_value=1,
+    max_value=MAX_DAYS_AGO,
+    value=int(settings["last_complete_days_ago"]),
+    key=f"days_ago_{settings['last_complete_days_ago']}",
+    disabled=DEMO,
+    help="The last day whose data is complete, counted back from today: 1 is yesterday. The dates to audit end on "
+    "it or before, so a day whose data is still loading isn't reported as missing data. GA4 can update a day's "
+    "table for up to 3 days after it ends, so use 4 for GA4. Saved with the settings below.",
+)
+latest = latest_end_date(int(days_ago))
+st.caption(f"Last fully listed day: {latest:%b} {latest.day}, {latest.year}")
 with st.form("settings"):
     # Each source keeps its own settings, so switching back finds them again. The keys give each source its own
     # boxes, so switching fills in the chosen source's values.
@@ -205,33 +220,24 @@ with st.form("settings"):
         help="The folder holding events.csv, event_fields.csv and the other plan files: "
         "a full path, or one relative to the app folder.",
     )
-    latest = latest_end_date(settings["loading_days"])
     saved_dates = (to_date(settings[f"{source}_start_date"]), to_date(settings[f"{source}_end_date"]))
-    # Only the saved source's dates must end before days still loading (see check_dates), so the other source's may
-    # end later. The picker can't show a day past its latest, so they are brought back to it, and saved that way.
+    # Only the saved source's dates must end by the last fully listed day (see check_dates), so the other source's may
+    # end later. The picker can't show a day past it, so they are brought back to it, and saved that way.
     shown_dates = tuple(min(day, latest) for day in saved_dates)
     if shown_dates != saved_dates:
         st.info(
             f"The {SOURCES[source]} dates saved end on {saved_dates[1]:%b} {saved_dates[1].day}, "
-            f"{saved_dates[1].year}, whose data may still be arriving, so they are moved back to end on the latest "
-            "day that can be picked.",
+            f"{saved_dates[1].year}, after the last fully listed day, so they are moved back to end on it.",
             icon=":material/info:",
         )
     dates = st.date_input(
         "Dates to audit",
         value=shown_dates,
         key=f"dates_{source}_{settings[f'{source}_start_date']}_{settings[f'{source}_end_date']}_{latest}",
-        # Days whose data may still be arriving can't be picked, or a partly loaded day would look like missing data.
+        # Days whose data may still be loading can't be picked, or a partly loaded day would look like missing data.
         max_value=latest,
-        help=f"Up to {latest:%b} {latest.day}, {latest.year}: later days' data may still be arriving.",
-    )
-    loading_days = st.number_input(
-        "Days a day's data keeps arriving",
-        min_value=0,
-        max_value=MAX_LOADING_DAYS,
-        value=int(settings["loading_days"]),
-        help="How many days after a day ends its data can still arrive. The dates to audit end before such days, "
-        "and never on today. GA4 can update a day's table for up to 3 days.",
+        help=f"Up to {latest:%b} {latest.day}, {latest.year}, the last fully listed day: later days' data may still "
+        "be loading.",
     )
     min_records = st.number_input(
         "Skip days with fewer records than", min_value=1, value=settings["min_records_per_day"]
@@ -309,8 +315,7 @@ if saved:
         new_source = source != settings["source"]
         if source == "bigquery":
             check_table(table.strip())
-            if not billing_project.strip():
-                raise ValueError("Enter the billing project: the Google Cloud project charged for the queries.")
+            check_billing_project(billing_project.strip())
         elif new_source or database.strip() != settings["database"]:
             check_database(APP_FOLDER / database.strip())
         if new_source or plan_folder.strip() != settings[f"{source}_plan_dir"]:
@@ -326,7 +331,7 @@ if saved:
                 f"{source}_start_date": start.strftime("%Y%m%d"),
                 f"{source}_end_date": end.strftime("%Y%m%d"),
                 "min_records_per_day": int(min_records),
-                "loading_days": int(loading_days),
+                "last_complete_days_ago": int(days_ago),
                 "min_coverage": min_coverage,
                 "max_drop": max_drop,
                 "shift_window_days": int(shift_window_days),
@@ -336,7 +341,7 @@ if saved:
                 "repeated_count_share": repeated_count_share,
             }
         )
-        # Checked as every page would read it, e.g. dates that end within the new loading days.
+        # Checked as every page would read it, e.g. dates that end after the last fully listed day.
         check_settings_text(new_settings)
         # Saving the same settings again changes nothing, so the last run and its paid drafts are kept.
         changed = not holds(SETTINGS_PATH, new_settings)

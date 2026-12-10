@@ -15,10 +15,10 @@ duckdb_plan_dir = "samples/shop_plan"
 duckdb_start_date = "20260101"
 duckdb_end_date = "20260331"
 
-# How many days a day's data keeps arriving after the day ends. The end dates must be days whose data has finished
-# arriving, so a partly loaded day isn't reported as missing data; today is never one. GA4 can update a day's table
-# for up to 3 days (72 hours). 0 means a day is complete once it ends; at most 365.
-loading_days = 3
+# The last day whose data is fully listed, as days before today: 1 is yesterday, and at most 365. The end dates must
+# be on or before it, so a day whose data is still loading isn't reported as missing data. GA4 can update a day's
+# table for up to 3 days (72 hours) after it ends, so its last fully listed day is 4 days before today.
+last_complete_days_ago = 4
 
 # Days with fewer records than this are skipped by the daily coverage check.
 min_records_per_day = 1

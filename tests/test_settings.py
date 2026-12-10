@@ -178,23 +178,63 @@ def test_a_text_setting_written_as_a_number_stops_with_a_clear_message(tmp_path,
         settings.load_settings()
 
 
-@pytest.mark.parametrize("value", ["-1", "366", "1000000000", "1.5", '"3"', "true"])
-def test_loading_days_must_be_a_whole_number_from_0_to_365(tmp_path, monkeypatch, value):
+@pytest.mark.parametrize("value", ["0", "-1", "366", "1000000000", "1.5", '"4"', "true"])
+def test_last_complete_days_ago_must_be_a_whole_number_from_1_to_365(tmp_path, monkeypatch, value):
     bad = tmp_path / "settings.toml"
     text = settings.SETTINGS_PATH.read_text(encoding="utf-8")
-    bad.write_text(text.replace("loading_days = 3", f"loading_days = {value}"), encoding="utf-8")
+    bad.write_text(text.replace("last_complete_days_ago = 4", f"last_complete_days_ago = {value}"), encoding="utf-8")
     monkeypatch.setattr(settings, "SETTINGS_PATH", bad)
 
-    with pytest.raises(ValueError, match=r"loading_days in settings.toml must be a whole number from 0 to 365"):
+    with pytest.raises(
+        ValueError, match=r"^last_complete_days_ago in settings.toml must be a whole number from 1 to 365"
+    ):
         settings.load_settings()
 
 
-def test_an_older_settings_file_without_loading_days_gets_3():
+def test_an_older_settings_file_without_either_day_setting_gets_4_days_ago():
     values = settings.checked_settings(
         {"table": "t", "billing_project": "p", "start_date": "20201101", "end_date": "20210131"}
     )
 
-    assert values["loading_days"] == 3
+    assert values["last_complete_days_ago"] == 4
+
+
+@pytest.mark.parametrize(("loading_days", "days_ago"), [(0, 1), (3, 4), (364, 365)])
+def test_an_older_settings_files_loading_days_count_one_day_further_back(loading_days, days_ago):
+    # BigQuery, whose sample dates end long enough ago for any loading_days.
+    values = settings.checked_settings({"loading_days": loading_days})
+
+    assert values["last_complete_days_ago"] == days_ago
+    assert "loading_days" not in values
+
+
+@pytest.mark.parametrize("value", [-1, 365, True, 1.5, "3"])
+def test_an_older_settings_files_loading_days_must_be_a_whole_number_from_0_to_364(value):
+    with pytest.raises(ValueError, match=r"^loading_days in settings.toml must be a whole number from 0 to 364"):
+        settings.checked_settings({"source": "duckdb", "loading_days": value})
+
+
+def test_loading_days_next_to_last_complete_days_ago_stops_with_a_clear_message():
+    with pytest.raises(
+        ValueError,
+        match=r"^settings.toml has both loading_days and last_complete_days_ago: keep only last_complete_days_ago\.$",
+    ):
+        settings.checked_settings({"source": "duckdb", "loading_days": 3, "last_complete_days_ago": 4})
+
+
+def test_an_end_date_past_an_older_files_loading_days_names_that_line():
+    with pytest.raises(
+        ValueError,
+        match=r", the last fully listed day \(loading_days in settings.toml\): .* or a smaller loading_days\.$",
+    ):
+        settings.checked_settings({"source": "duckdb", "loading_days": 3, "duckdb_end_date": "29991231"})
+
+
+def test_the_last_complete_day_is_that_many_days_before_today():
+    from datetime import date, timedelta
+
+    assert settings.latest_end_date(1) == date.today() - timedelta(days=1)
+    assert settings.latest_end_date(365) == date.today() - timedelta(days=365)
 
 
 def test_the_saved_sources_end_date_must_be_before_days_still_loading(tmp_path, monkeypatch):

@@ -484,7 +484,7 @@ def describe_low_days_by_event(
             stretches = group_consecutive_dates(missing[event_name])
             dates = "; ".join(format_stretch(start, end) for start, end in stretches)
             lines.append(
-                f"This event also has days with no data at all: {dates}. "
+                f"This event also has days with no rows while other events arrived: {dates}. "
                 "Those days are covered in a separate missing-day ticket and are not part of this one."
             )
 

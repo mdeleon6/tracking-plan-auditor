@@ -220,38 +220,63 @@ def test_setup_stops_the_date_picker_before_days_still_loading(tmp_path, monkeyp
 
     page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
 
-    # The default 3 loading days leave out today and the 3 days before it.
+    # By default the last fully listed day is 4 days before today.
     assert page.date_input[0].max == date.today() - timedelta(days=4)
 
 
-def test_setup_refuses_dates_that_end_within_new_loading_days(tmp_path, monkeypatch):
+def days_ago_box(page: AppTest):
+    return next(box for box in page.number_input if box.label == "Last fully listed day: days before today")
+
+
+def test_a_later_last_complete_day_lets_later_dates_be_picked_before_saving(tmp_path, monkeypatch):
+    from datetime import date, timedelta
+
+    page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
+
+    page = days_ago_box(page).set_value(1).run()
+
+    assert page.date_input[0].max == date.today() - timedelta(days=1)
+    yesterday = date.today() - timedelta(days=1)
+    assert page.caption[0].value == f"Last fully listed day: {yesterday:%b} {yesterday.day}, {yesterday.year}"
+
+
+def test_an_earlier_last_complete_day_moves_saved_dates_back_and_saves_them_that_way(tmp_path, monkeypatch):
     from datetime import date, timedelta
 
     page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
-    before = copy.read_text(encoding="utf-8")
-    page.date_input[0].set_value((date(2020, 11, 1), date.today() - timedelta(days=4)))
-    next(box for box in page.number_input if box.label == "Days a day's data keeps arriving").set_value(7)
+    latest_now = date.today() - timedelta(days=4)
+    text = copy.read_text(encoding="utf-8")
+    copy.write_text(
+        text.replace('bigquery_end_date = "20210131"', f'bigquery_end_date = "{latest_now:%Y%m%d}"'), encoding="utf-8"
+    )
+    page = page.run()
+
+    page = days_ago_box(page).set_value(8).run()
+
+    latest = date.today() - timedelta(days=8)
+    assert page.date_input[0].value == (date(2020, 11, 1), latest)
+    assert "after the last fully listed day, so they are moved back to end on it." in page.info[0].value
 
     page = save_settings(page)
 
-    assert not page.exception
-    assert "may still be arriving (loading_days = 7)" in page.error[0].value
-    assert copy.read_text(encoding="utf-8") == before
+    assert not page.error
+    saved = settings.load_settings()
+    assert (saved["last_complete_days_ago"], saved["bigquery_end_date"]) == (8, f"{latest:%Y%m%d}")
 
 
-def test_more_loading_days_save_when_only_the_other_sources_dates_are_too_late(tmp_path, monkeypatch):
+def test_an_earlier_last_complete_day_saves_when_only_the_other_sources_dates_are_too_late(tmp_path, monkeypatch):
     # DuckDB's dates aren't shown while BigQuery is picked, so they can't block saving BigQuery's settings.
     page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
     text = copy.read_text(encoding="utf-8").replace('duckdb_end_date = "20260331"', 'duckdb_end_date = "29991231"')
     copy.write_text(text, encoding="utf-8")
     page = page.run()
-    next(box for box in page.number_input if box.label == "Days a day's data keeps arriving").set_value(30)
+    days_ago_box(page).set_value(31)
 
     page = save_settings(page)
 
     assert not page.exception
     assert not page.error
-    assert settings.load_settings()["loading_days"] == 30
+    assert settings.load_settings()["last_complete_days_ago"] == 31
 
 
 def test_setup_moves_the_other_sources_late_dates_back_to_the_latest_day_and_says_so(tmp_path, monkeypatch):
@@ -274,10 +299,10 @@ def test_setup_moves_the_other_sources_late_dates_back_to_the_latest_day_and_say
     assert settings.load_settings()["duckdb_end_date"] == f"{latest:%Y%m%d}"
 
 
-def test_setup_caps_loading_days_at_365(tmp_path, monkeypatch):
+def test_setup_keeps_the_last_complete_day_from_1_to_365_days_ago(tmp_path, monkeypatch):
     page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
 
-    assert next(box for box in page.number_input if box.label == "Days a day's data keeps arriving").max == 365
+    assert (days_ago_box(page).min, days_ago_box(page).max) == (1, 365)
 
 
 def test_setup_refuses_bigquery_without_a_billing_project(tmp_path, monkeypatch):
@@ -289,6 +314,22 @@ def test_setup_refuses_bigquery_without_a_billing_project(tmp_path, monkeypatch)
 
     assert not page.exception
     assert page.error[0].value == "Enter the billing project: the Google Cloud project charged for the queries."
+    assert copy.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize(
+    ("box", "typed"), [("Billing project", '""'), ("GA4 export table", '"project.dataset.events_*"')]
+)
+def test_setup_refuses_quotes_typed_around_a_bigquery_setting(tmp_path, monkeypatch, box, typed):
+    # The box takes the value itself, so quotes typed as in settings.toml would be saved as part of it.
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    before = copy.read_text(encoding="utf-8")
+    next(text for text in page.text_input if text.label == box).input(typed)
+
+    page = save_settings(page)
+
+    assert not page.exception
+    assert repr(typed) in page.error[0].value
     assert copy.read_text(encoding="utf-8") == before
 
 

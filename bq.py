@@ -8,6 +8,7 @@ from google.api_core.exceptions import GoogleAPICallError, GoogleAPIError
 from google.auth.exceptions import GoogleAuthError
 from google.cloud import bigquery
 
+from build_sql import check_billing_project
 from settings import load_settings
 
 
@@ -48,8 +49,11 @@ def run_query(sql: str) -> pd.DataFrame:
     so the app shows them as a message.
     """
     billing_project = load_settings()["billing_project"]
-    if not billing_project.strip():
-        raise ValueError("No billing project is set. Enter the Google Cloud project charged for the queries in Setup.")
+    try:
+        check_billing_project(billing_project)
+    except ValueError as error:
+        # The audit runs from Results, so it says where to fix it.
+        raise ValueError(f"{error} Fix it in Setup.") from None
     try:
         client = bigquery.Client(project=billing_project)
         return client.query(sql).result().to_dataframe(create_bqstorage_client=False)
