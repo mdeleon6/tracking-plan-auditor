@@ -58,6 +58,23 @@ def ga4_schema_sql(table: str, start_date: str, end_date: str) -> str:
     )
 
 
+def ga4_table_dates_sql(table: str) -> str:
+    """Write SQL for the first and last day of the export's daily tables (e.g. events_20201101), from table metadata only.
+
+    Other tables with the same start, like events_intraday_20210131, and views are left out, as the audit reads
+    neither. The table must be a wildcard table.
+    """
+    check_table(table)
+    dataset, name = table.rsplit(".", 1)
+    prefix = name.removesuffix("*")
+    day = f"SUBSTR(table_name, {len(prefix) + 1})"
+    return (
+        f"SELECT MIN({day}) AS first_day, MAX({day}) AS last_day FROM `{dataset}.INFORMATION_SCHEMA.TABLES` "
+        f"WHERE STARTS_WITH(table_name, '{prefix}') AND table_type = 'BASE TABLE' "
+        f"AND REGEXP_CONTAINS({day}, '^[0-9]{{8}}$')"
+    )
+
+
 def ga4_column(location: str, field: str) -> str:
     """Return the GA4 export column for a plan field outside event_params and items.
 

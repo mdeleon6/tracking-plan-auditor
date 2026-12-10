@@ -6,6 +6,7 @@ import re
 import anthropic
 import streamlit as st
 
+import last_run
 from ai_tickets import (
     OUTPUT_FOLDER,
     PREFIXES,
@@ -39,6 +40,8 @@ st.title("Tickets")
 if "results" not in st.session_state:
     st.info("Run the audit on the Results page first.")
     st.stop()
+if run_time := last_run.describe_run_time():
+    st.caption(run_time)
 
 try:
     problems = describe_all(st.session_state["results"])
@@ -50,7 +53,8 @@ not_run = st.session_state["results"].get("not_run", {})
 if check in not_run:
     st.info(f"Not run on this data: {not_run[check]}", icon=":material/info:")
 else:
-    st.caption(f"{len(problems[check])} problems found by this check.")
+    found = len(problems[check])
+    st.caption(f"{found} {'problem' if found == 1 else 'problems'} found by this check.")
 drafts = st.session_state.setdefault("drafts", {})
 for number, problem in enumerate(problems[check], start=1):
     key = f"{check}_{number}"
@@ -72,6 +76,31 @@ for number, problem in enumerate(problems[check], start=1):
                     drafts[key] = draft_ticket(problem)
                 except (RuntimeError, OSError, anthropic.AnthropicError) as error:
                     st.error(f"No ticket drafted: {error}", icon=":material/error:")
+                else:
+                    # A draft that isn't kept is still shown below, with its Download button: each warning points
+                    # there, since a refresh would lose it.
+                    try:
+                        kept = last_run.save()
+                    except OSError as error:
+                        st.warning(
+                            f"This draft wasn't kept for next time: {error}. Download it below to keep it, "
+                            "or draft it again later.",
+                            icon=":material/warning:",
+                        )
+                    else:
+                        if not kept and last_run.can_save():
+                            st.warning(
+                                "This draft wasn't kept for next time, as another tab has since saved a newer run. "
+                                "Download it below before refreshing the page: a refresh shows the newer run, "
+                                "without this draft.",
+                                icon=":material/warning:",
+                            )
+                        elif not kept:
+                            st.warning(
+                                "This draft wasn't kept for next time, as this run isn't saved. Download it below "
+                                "to keep it, and run the audit again to keep drafts for next time.",
+                                icon=":material/warning:",
+                            )
         if key in drafts:
             ticket = drafts[key]
             severity = find_severity(ticket)

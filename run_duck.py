@@ -9,7 +9,6 @@ import duck
 from checks import (
     CO_MISSING_COLUMNS,
     audit_events,
-    check_has_data,
     find_coverage_drops,
     find_coverage_shifts,
     find_dependency_breaks,
@@ -18,9 +17,11 @@ from checks import (
     find_low_days,
     find_missing_days,
     find_type_mismatches,
+    no_data_message,
 )
 from plan import (
     check_dependency_events,
+    check_event_case,
     check_field_events,
     check_locations,
     load_dependencies,
@@ -28,17 +29,36 @@ from plan import (
     load_field_plan,
     load_holidays,
 )
-from settings import load_settings
-
-ROOT = Path(__file__).parent
+from settings import APP_FOLDER, load_settings
 
 NO_ITEM_CHECK = pd.DataFrame(columns=["event_name", "items_in_event", "events", "total", "share", "max_items"])
 
 
 def connect() -> duckdb.DuckDBPyConnection:
     """Open the DuckDB file named in settings.toml, read-only, or explain why it can't be opened."""
-    path = ROOT / load_settings()["database"]
-    if not path.exists():
+    return open_database(APP_FOLDER / load_settings()["database"])
+
+
+def check_database(path: Path) -> None:
+    """Stop with a clear message unless the file is a DuckDB database with at least one event table.
+
+    Run when a database is picked in Setup, so a wrong file (e.g. a CSV) is caught before it is saved.
+    """
+    with open_database(path) as con:
+        try:
+            tables = duck.event_tables(con)
+        except duckdb.Error as error:
+            raise ValueError(f"Could not read the database at {path}: {error}") from error
+    if not tables:
+        raise ValueError(
+            f"The database at {path} has no event tables. The audit reads one table per event, "
+            "each with an event_date column."
+        )
+
+
+def open_database(path: Path) -> duckdb.DuckDBPyConnection:
+    """Open a DuckDB file read-only, or explain why it can't be opened."""
+    if not path.is_file():
         raise ValueError(
             f"No database at {path}. Check the database setting, "
             "or build the shop sample with: python samples/make_shop_db.py"
@@ -52,16 +72,6 @@ def connect() -> duckdb.DuckDBPyConnection:
 def active_columns(plan: pd.DataFrame) -> pd.DataFrame:
     """Return the plan's active fields stored as columns, required or not."""
     return plan[(plan["location"] == "column") & (plan["status"] == "active")]
-
-
-def check_event_case(events: pd.DataFrame) -> None:
-    """Stop when events.csv lists two events DuckDB would read from one table, since its table names ignore case."""
-    clash = sorted(set(events.loc[events["event_name"].str.lower().duplicated(keep=False), "event_name"]))
-    if clash:
-        raise ValueError(
-            f"events.csv lists {', '.join(clash)}, which DuckDB reads from the same table, "
-            "since its table names ignore case. Keep one."
-        )
 
 
 def plan_spelling(daily: pd.DataFrame, events: pd.DataFrame) -> pd.DataFrame:
@@ -89,7 +99,9 @@ def run_all_checks_duckdb() -> dict:
     try:
         with connect() as con:
             daily = plan_spelling(duck.daily_event_counts(con, start, end), events)
-            check_has_data(daily, start, end)
+            if daily.empty:
+                # Say which dates the data covers, so the right ones can be set in Setup.
+                raise ValueError(no_data_message(start, end, duck.data_dates(con), duck.has_rows(con)))
             # Only tables with event rows in the dates are queried: a table without event_date (e.g. users)
             # is not an event, and an event with no rows has nothing to measure.
             observed = set(daily["event_name"])

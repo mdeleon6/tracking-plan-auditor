@@ -93,9 +93,12 @@ def test_locations_must_fit_the_data_source():
         }
     )
 
-    with pytest.raises(ValueError, match="location column, which the bigquery source"):
+    with pytest.raises(ValueError, match=r"uses a location BigQuery data doesn't have: column\. These are DuckDB"):
         plan.check_locations(fields, "bigquery")
-    with pytest.raises(ValueError, match="location event_params, which the duckdb source"):
+    with pytest.raises(
+        ValueError,
+        match=r"a location DuckDB data doesn't have: event_params\. .* In Setup, set the DuckDB tracking plan folder",
+    ):
         plan.check_locations(fields, "duckdb")
 
 
@@ -289,10 +292,39 @@ def test_no_export_tables_in_the_date_range_stops_with_a_clear_message(monkeypat
     nothing = pd.DataFrame(columns=["field_path", "data_type", "in_range"])
     only_newest = pd.DataFrame({"field_path": ["platform"], "data_type": ["STRING"], "in_range": [False]})
 
+    export_days = pd.DataFrame({"first_day": ["20210201"], "last_day": ["20210430"]})
+
     for rows in (nothing, only_newest):
-        monkeypatch.setattr(run_checks, "run_query", lambda sql, rows=rows: rows)
-        with pytest.raises(ValueError, match=r"No tables match project\.dataset\.events_"):
+
+        def metadata(sql, rows=rows):
+            return export_days if "first_day" in sql else rows
+
+        monkeypatch.setattr(run_checks, "run_query", metadata)
+        with pytest.raises(ValueError) as caught:
             run_checks.ga4_schema(GA4_SETTINGS)
+        assert str(caught.value) == (
+            "No tables match project.dataset.events_* between Nov 1, 2020 and Jan 31, 2021. "
+            "Its daily tables run from Feb 1, 2021 to Apr 30, 2021: set the dates in Setup within that."
+        )
+
+
+def test_an_export_with_no_daily_tables_says_to_check_the_table(monkeypatch):
+    nothing = pd.DataFrame(columns=["field_path", "data_type", "in_range"])
+    no_days = pd.DataFrame({"first_day": [None], "last_day": [None]})
+    monkeypatch.setattr(run_checks, "run_query", lambda sql: no_days if "first_day" in sql else nothing)
+
+    with pytest.raises(ValueError, match=r"No daily tables match project\.dataset\.events_\*\. Check the table"):
+        run_checks.ga4_schema(GA4_SETTINGS)
+
+
+def test_the_export_dates_query_reads_only_daily_tables():
+    from build_sql import ga4_table_dates_sql
+
+    sql = ga4_table_dates_sql("project.dataset.events_*")
+
+    assert "`project.dataset.INFORMATION_SCHEMA.TABLES`" in sql
+    assert "SUBSTR(table_name, 8)" in sql
+    assert "'^[0-9]{8}$'" in sql
 
 
 def test_the_schema_keeps_every_type_a_column_has_across_tables_in_lower_case(monkeypatch):
@@ -311,7 +343,7 @@ def test_the_schema_keeps_every_type_a_column_has_across_tables_in_lower_case(mo
 def test_values_like_na_are_read_as_written_and_only_empty_cells_are_blank():
     content = b"date,name,observed\n20201126,Thanksgiving,NA\n20201225,Christmas Day,\n"
 
-    calendar = plan.read_plan_csv(io.BytesIO(content), "calendar.csv", dtype=str)
+    calendar = plan.read_plan_csv(io.BytesIO(content), "calendar.csv")
 
     assert calendar["observed"].iloc[0] == "NA"
     assert pd.isna(calendar["observed"].iloc[1])
@@ -321,7 +353,7 @@ def test_an_unclosed_quote_is_reported_as_unreadable_not_as_extra_cells():
     content = b'event_name,status\npurchase,"active\n'
 
     with pytest.raises(ValueError, match="can't be read as a CSV file") as error:
-        plan.read_plan_csv(io.BytesIO(content), "events.csv", dtype=str)
+        plan.read_plan_csv(io.BytesIO(content), "events.csv")
     assert "commas" not in str(error.value)
 
 
@@ -341,7 +373,7 @@ def test_a_plan_file_that_cant_be_read_as_written_stops_with_a_clear_message():
     }
     for content, message in cases.items():
         with pytest.raises(ValueError, match=message):
-            plan.read_plan_csv(io.BytesIO(content), "events.csv", dtype=str)
+            plan.read_plan_csv(io.BytesIO(content), "events.csv")
 
 
 def test_an_extra_cell_in_the_first_row_is_refused_not_shifted():
@@ -349,7 +381,7 @@ def test_an_extra_cell_in_the_first_row_is_refused_not_shifted():
     content = b"event_name,description,status\npurchase,Order, completed,active\n"
 
     with pytest.raises(ValueError, match="more cells than the header"):
-        plan.read_plan_csv(io.BytesIO(content), "events.csv", dtype=str)
+        plan.read_plan_csv(io.BytesIO(content), "events.csv")
 
 
 def test_every_plan_file_has_a_check():
@@ -467,14 +499,14 @@ def test_a_trailing_comma_is_named_as_the_cause():
     content = io.BytesIO(b"event_name,status\npurchase,active,\n")
 
     with pytest.raises(ValueError, match="line 2 ends with an extra comma"):
-        plan.read_plan_csv(content, "events.csv", dtype=str)
+        plan.read_plan_csv(content, "events.csv")
 
 
 def test_a_file_the_csv_reader_cant_read_is_shown_as_a_message():
     with pytest.raises(ValueError, match="can't be read as a CSV file"):
         # A cell longer than the csv module allows (131,072 characters by default).
         content = b'event_name,status\n"' + b"x" * 200_000 + b'",active\n'
-        plan.read_plan_csv(io.BytesIO(content), "events.csv", dtype=str)
+        plan.read_plan_csv(io.BytesIO(content), "events.csv")
 
 
 def test_an_excel_byte_order_mark_is_not_part_of_the_first_column_name():
@@ -521,3 +553,49 @@ def test_active_fields_for_an_event_not_in_the_plan_stop_with_a_clear_message():
     with pytest.raises(ValueError, match="active fields for events that aren't in events"):
         plan.check_field_events(fields, events)
     plan.check_field_events(fields.assign(status="deprecated"), events)
+
+
+def test_a_plan_folder_needs_events_and_fields(tmp_path):
+    (tmp_path / "event_fields.csv").write_text(FIELDS, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"has no events\.csv"):
+        plan.check_plan_folder(tmp_path, "bigquery")
+
+
+def test_a_plan_folder_is_checked_across_its_files(tmp_path):
+    (tmp_path / "events.csv").write_text(EVENTS + "purchase,shop,Bought,active,high,revenue\n", encoding="utf-8")
+    (tmp_path / "event_fields.csv").write_text(
+        FIELDS + "purchse,value,event_params,number,yes,metric,active,event,revenue\n", encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match=r"aren't in events\.csv: purchse"):
+        plan.check_plan_folder(tmp_path, "bigquery")
+
+
+def test_a_duckdb_plan_folder_cant_list_events_that_differ_only_in_case(tmp_path):
+    (tmp_path / "events.csv").write_text(
+        EVENTS + "purchase,shop,Bought,active,high,revenue\nPurchase,shop,Bought,active,high,revenue\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "event_fields.csv").write_text(
+        FIELDS + "purchase,tax,column,number,yes,metric,active,event,revenue\n", encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match=r"events\.csv lists Purchase, purchase, which DuckDB reads from the same"):
+        plan.check_plan_folder(tmp_path, "duckdb")
+
+
+def test_the_export_dates_leave_out_views():
+    from build_sql import ga4_table_dates_sql
+
+    assert "table_type = 'BASE TABLE'" in ga4_table_dates_sql("project.dataset.events_*")
+
+
+def test_event_names_made_of_digits_are_read_as_names():
+    content = b"event_name,status,severity_if_missing,used_in\n404,active,high,x\n500,active,low,y\n"
+
+    events = plan.read_plan_csv(io.BytesIO(content), "events.csv")
+
+    assert list(events["event_name"]) == ["404", "500"]
+    plan.check_events_plan(events)
+    plan.check_event_case(events)  # Raised AttributeError when the names were read as numbers.

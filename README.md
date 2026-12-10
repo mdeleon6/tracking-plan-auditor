@@ -33,7 +33,7 @@ Full write-ups: [`view_item_list`](findings/001-view-item-list.md), [`purchase`]
 
 ## How it works
 **Data sources**
-- Reads GA4 from BigQuery, or data stored as one table per event from DuckDB (`source` in `settings.toml`). Both run the same checks
+- Reads GA4 from BigQuery, or data stored as one table per event from DuckDB (chosen on the Setup page, or `source` in `settings.toml`). Both run the same checks
 - Counts inside the database and downloads only totals (e.g. how many purchases sent each field on each day), never individual events. This keeps downloads small on large exports, and no user-level data leaves the warehouse
 - If a check can't apply to the data, the app says so and why, instead of showing an empty pass. For example, product counts are "Not run on this data" when each record holds one product
 
@@ -41,7 +41,7 @@ Full write-ups: [`view_item_list`](findings/001-view-item-list.md), [`purchase`]
 - Checks all four tracking plan files before any data query runs: a missing file or column, a row with more cells than the header (an unquoted comma), an unknown type, status, location or severity, a blank cell, a name with spaces around it, a calendar date not written YYYYMMDD, a dependency on an event `events.csv` doesn't list as active, a dependency listed twice or without a reason, active fields for an event `events.csv` doesn't list, or an active field listed twice for the same event (including two spellings of one column, like `Country` and `country`) stops the run with a message naming the file and column, instead of being checked wrongly. A field that moved can keep its old row as deprecated. On GA4, every required field outside `event_params` must name a column of the planned type in the export being audited (e.g. `device_category`, a string, or a nested column written with dots, like `traffic_source.medium`), read from BigQuery's own column list for those tables, so a typo is caught after one metadata query instead of failing a scan. Only the fields the audit reads are checked, so optional, deprecated and planned rows can name columns the export doesn't have. That works for the public sample and for a real export, whose column types differ
 - Compares the tracking plan with the data: planned events that never arrive, events missing from the plan, and deprecated events still being sent. Each becomes a ticket, using the plan's severity rating (e.g. `refund` never arrived: High, because net revenue depends on it)
 - Checks that required `event_params`, `items`, `ecommerce`, geo, device and top-level fields are present on at least 99% of their events or products. The plan sets how each field is measured, so a field expected on one product per event (e.g. add_to_cart `quantity`) is checked per event. A required `event_params` field that never appears is reported as never seen, not 0%, since a typo or renamed param in the plan looks the same as a param that is never sent. Coverage counts the records that sent a param, so a param sent twice on one record can't hide a gap
-- Finds the days an event stopped arriving entirely
+- Finds the days an event stopped arriving entirely, and the days nothing arrived at all (tracking down, or a day's data never loaded), which are reported once for every event
 - Flags days far below an event's typical count for that weekday. Typical counts ignore days with no data, and some false alarms are expected around holidays
 - Finds days when a required field's coverage fell well below its normal level, on every event in the plan, grouped into stretches (e.g. transaction_id on 50 of 282 purchases on Jan 26–31). Found Dec 30, 2020, which the manual audit missed
 - Finds lasting drops by comparing each day with the previous 7 days combined, and says whether the next day recovered (e.g. add_to_cart `quantity` fell from 87.9% to 57.0% on Dec 9, 2020 and stayed low; Jan 24, 2021 was a one-day dip)
@@ -63,7 +63,7 @@ Full write-ups: [`view_item_list`](findings/001-view-item-list.md), [`purchase`]
 - Labels flagged days from a holiday calendar in the plan, including where each holiday is observed, since the store sells internationally. Claude treats holidays as context, not a cause
 
 **App**
-- A Streamlit app with three pages. Setup edits the table, dates, billing project and check thresholds, and replaces tracking plan files after running the same file checks the audit runs on them. The checks that need another file (dependencies against `events.csv`) or BigQuery (the export's columns) run when the audit starts, before any data is scanned. Results shows every check in tabs. Tickets drafts one ticket at a time with Claude, shows the severity and unsupported-number checks above each draft, and downloads it as Markdown. Each draft is a paid API call, so nothing is drafted until you ask. The live demo shows a saved run and saved drafts, so it needs no BigQuery login or API key
+- A Streamlit app with three pages. Setup picks the data source and shows only its settings (the GA4 table and billing project, or the DuckDB file), sets the plan folder, dates and check thresholds (the dates end before days whose data may still be arriving: 3 by default, since GA4 can update a day's table for up to 72 hours), and replaces tracking plan files after running the same file checks the audit runs on them. A new database file or plan folder is checked before it is saved, including whether the plan's field locations suit the source. The checks that need BigQuery (the export's columns), or another file when a single plan file is replaced (dependencies against `events.csv`), run when the audit starts, before any data is scanned. Results shows every check in tabs. Tickets drafts one ticket at a time with Claude, shows the severity and unsupported-number checks above each draft, and downloads it as Markdown. Each draft is a paid API call, so nothing is drafted until you ask. The live demo shows a saved run and saved drafts, so it needs no BigQuery login or API key
 
 **Planned**
 - A step-by-step guide for running the audit on your own GA4 export and tracking plan
@@ -77,14 +77,7 @@ Full write-ups: [`view_item_list`](findings/001-view-item-list.md), [`purchase`]
 pip install -r requirements.txt
 python samples/make_shop_db.py
 ```
-Then set these in `settings.toml`:
-```
-source = "duckdb"
-plan_dir = "samples/shop_plan"
-start_date = "20260101"
-end_date = "20260331"
-```
-and run `streamlit run streamlit_app.py` for the app, or `python run_checks.py` for a summary in the terminal. Compare what it finds with the [answer key](samples/README.md#expected-findings-the-answer-key). Drafting tickets needs an `ANTHROPIC_API_KEY` environment variable.
+Then run `streamlit run streamlit_app.py`, choose DuckDB on the Setup page and save: each source keeps its own plan folder and dates, and DuckDB's start on the shop's (`samples/shop_plan`, Jan 1 to Mar 31, 2026). Or set `source = "duckdb"` in `settings.toml` and run `python run_checks.py` for a summary in the terminal. Compare what it finds with the [answer key](samples/README.md#expected-findings-the-answer-key). Drafting tickets needs an `ANTHROPIC_API_KEY` environment variable. The app keeps the last run and its ticket drafts in `last_run.pkl` (not committed), so a browser refresh or a restart doesn't lose them. It drops them when the settings, the plan files or the DuckDB database change, including outside the app, and keeps them when a run fails.
 
 ## Repo layout
 - `queries/manual/`: the SQL from the manual audit, fixed to the GA4 sample so the findings can be reproduced. 07 is missing because it became the field coverage check and moved to `queries/checks/`
@@ -92,7 +85,7 @@ and run `streamlit run streamlit_app.py` for the app, or `python run_checks.py` 
 - `findings/`: audit tickets and supporting results
 - `tracking_plan/`: the GA4 plan the data is checked against
 - `samples/`: builds the sample shop database, with its tracking plan and answer key
-- `settings.toml`: which data source, table or database, and date range to audit, the check thresholds, and the project billed for BigQuery queries
+- `settings.toml`: which data source to audit, the table or database, each source's plan folder and dates, the check thresholds, and the project billed for BigQuery queries
 - `settings.py`: reads and writes `settings.toml`
 - `checks.py`: the checks, as pure functions with no database code
 - `run_checks.py`: runs the checks on BigQuery, or passes to `run_duck.py` when the source is DuckDB
@@ -106,6 +99,7 @@ and run `streamlit run streamlit_app.py` for the app, or `python run_checks.py` 
 - `ai_drafts/`: sample tickets drafted by Claude from real check results
 - `streamlit_app.py`: starts the app and its sidebar
 - `app_pages/`: the Setup, Results and Tickets pages
+- `last_run.py`: keeps the last run and its drafts between app sessions
 - `demo/`: the saved GA4 run the live demo shows
 - `.streamlit/config.toml`: the app's theme
 - `planted_bugs.py`: tests the low-volume check against bugs planted on purpose

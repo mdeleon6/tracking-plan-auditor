@@ -30,11 +30,45 @@ DEPENDENCY_BREAK_COLUMNS = [
 ]
 
 
+def format_date(text: str) -> str:
+    """Write a YYYYMMDD date like Nov 1, 2020."""
+    day = pd.to_datetime(text, format="%Y%m%d")
+    return f"{day:%b} {day.day}, {day.year}"
+
+
+def covered_dates_hint(start_date: str, end_date: str, first: str, last: str, runs: str) -> str:
+    """Say which days the data covers, from its first and last day, when there is none between the dates.
+
+    runs starts the sentence, e.g. "The data runs". Dates outside the data are told to move within it; dates that
+    reach into it fall in a gap, where moving within it isn't enough.
+    """
+    span = f"{runs} from {format_date(first)} to {format_date(last)}"
+    if end_date < first or start_date > last:
+        return f"{span}: set the dates in Setup within that."
+    return f"{span}, with a gap over those dates: pick dates in Setup that have data."
+
+
+def no_data_message(start_date: str, end_date: str, covered: tuple[str, str] | None, has_rows: bool = True) -> str:
+    """Say there is no data between the dates, and which dates the data does cover (first and last day), if any.
+
+    has_rows says whether the data has any records at all, so empty tables aren't blamed on unreadable dates.
+    """
+    message = f"No records between {format_date(start_date)} and {format_date(end_date)}."
+    if not has_rows:
+        return f"{message} The data has no records at all: its event tables are empty, or it has none."
+    if covered is None:
+        return (
+            f"{message} The data has no records with an event_date the audit can read "
+            "(a date, or text like 20260105 or 2026-01-05)."
+        )
+    return f"{message} {covered_dates_hint(start_date, end_date, *covered, 'The data runs')}"
+
+
 def check_has_data(daily: pd.DataFrame, start_date: str, end_date: str) -> None:
     """Stop the audit if no events fall between the dates, since every check would report false problems."""
     if daily.empty:
         raise ValueError(
-            f"No records between {start_date} and {end_date}. "
+            f"No records between {format_date(start_date)} and {format_date(end_date)}. "
             "Check that the dates in Setup cover the data you are auditing."
         )
 
@@ -212,8 +246,23 @@ def find_dependency_breaks(daily: pd.DataFrame, dependencies: pd.DataFrame | Non
     return breaks.sort_values(["event_name", "event_date"]).reset_index(drop=True)
 
 
+def period_days(start_date: str, end_date: str) -> set[str]:
+    """Return every day from start to end, in YYYYMMDD format."""
+    days = pd.date_range(pd.to_datetime(start_date, format="%Y%m%d"), pd.to_datetime(end_date, format="%Y%m%d"))
+    return {f"{day:%Y%m%d}" for day in days}
+
+
+def find_days_without_data(daily: pd.DataFrame, start_date: str, end_date: str) -> set[str]:
+    """Return the days between the dates when no event arrived at all.
+
+    find_missing_days compares each event with the days other events arrived, so it can't see a day when nothing
+    arrived (tracking down, or the day's data not loaded). Found from the daily counts, so saved runs get it too.
+    """
+    return period_days(start_date, end_date) - set(daily["event_date"])
+
+
 def find_missing_days(daily: pd.DataFrame) -> dict[str, set[str]]:
-    """Return the dates each event did not appear on."""
+    """Return the dates each event did not appear on, out of the days other events did (see find_days_without_data)."""
     all_dates = set(daily["event_date"].tolist())
     missing = {}
     for event_name, rows in daily.groupby("event_name"):

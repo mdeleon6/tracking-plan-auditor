@@ -83,6 +83,28 @@ def filled(field: str) -> str:
     return f"NULLIF(TRIM(CAST({name(field)} AS VARCHAR)), '') IS NOT NULL"
 
 
+def data_dates(con: duckdb.DuckDBPyConnection) -> tuple[str, str] | None:
+    """Return the first and last day any event table has rows for, in YYYYMMDD format, or None when none has any.
+
+    Only rows whose event_date reads as a real day count, so values like 01/05/2026 or blanks can't be reported as days.
+    """
+    readable = f"length({DAY}) = 8 AND try_strptime({DAY}, '%Y%m%d') IS NOT NULL"
+    parts = [
+        f"SELECT MIN({DAY}) AS first_day, MAX({DAY}) AS last_day FROM {name(table)} WHERE {readable}"
+        for table in event_tables(con)
+    ]
+    if not parts:
+        return None
+    first, last = con.sql(f"SELECT MIN(first_day), MAX(last_day) FROM ({' UNION ALL '.join(parts)})").fetchall()[0]
+    return None if first is None else (first, last)
+
+
+def has_rows(con: duckdb.DuckDBPyConnection) -> bool:
+    """Say whether any event table has a row, whatever its event_date holds."""
+    parts = [f"(SELECT 1 FROM {name(table)} LIMIT 1)" for table in event_tables(con)]
+    return bool(parts) and bool(con.sql(" UNION ALL ".join(parts)).limit(1).fetchall())
+
+
 def daily_event_counts(con: duckdb.DuckDBPyConnection, start_date: str, end_date: str) -> pd.DataFrame:
     """Return how many times each event fired on each day, between dates in YYYYMMDD format."""
     parts = [

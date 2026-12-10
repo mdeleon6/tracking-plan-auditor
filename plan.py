@@ -7,7 +7,7 @@ from pathlib import Path
 import pandas as pd
 
 from build_sql import COLUMN_PATH, PLAIN_NAME, ga4_column, ga4_field_problem
-from settings import load_settings
+from settings import APP_FOLDER, SOURCE_DEFAULTS, SOURCES, load_settings
 
 # Set to use another plan folder than settings.toml names, e.g. in tests.
 PLAN_DIR: Path | None = None
@@ -49,11 +49,13 @@ FIELD_VALUES = {
 }
 
 
-def plan_dir() -> Path:
-    """Return the tracking plan folder: PLAN_DIR if set, else settings.toml's plan_dir, read each time so edits apply without a restart."""
+def plan_dir(source: str | None = None) -> Path:
+    """Return the tracking plan folder of a source, or of the saved source: PLAN_DIR if set, else the folder in
+    settings.toml, read each time so edits apply without a restart."""
     if PLAN_DIR is not None:
         return PLAN_DIR
-    return Path(__file__).parent / load_settings()["plan_dir"]
+    settings = load_settings()
+    return APP_FOLDER / settings[f"{source or settings['source']}_plan_dir"]
 
 
 def check_columns(plan: pd.DataFrame, file_name: str) -> None:
@@ -169,15 +171,25 @@ def queried_fields(plan: pd.DataFrame, source: str) -> pd.DataFrame:
     return active[(active["required"] == "yes") | (active["location"] == "event_params")]
 
 
-def check_locations(plan: pd.DataFrame, source: str) -> None:
-    """Stop when a field the audit reads sits where this data source can't hold it, or has a name the queries can't use."""
+def check_locations(plan: pd.DataFrame, source: str, fix: str | None = None) -> None:
+    """Stop when a field the audit reads sits where this data source can't hold it, or has a name the queries can't use.
+
+    Every location the plan allows belongs to one source or the other, so a wrong one means the plan is made for the
+    other source. fix says what to do about it where the check runs; by default, how to fix it in Setup.
+    """
     rows = queried_fields(plan, source)
     allowed = SOURCE_LOCATIONS[source]
     wrong = sorted(set(rows["location"]) - allowed)
     if wrong:
+        name = SOURCES[source]
+        other = next(SOURCES[key] for key in SOURCES if key != source)
+        kind = "a location" if len(wrong) == 1 else "locations"
+        if fix is None:
+            fix = f"In Setup, set the {name} tracking plan folder to a plan made for {name}, or fix the locations."
         raise ValueError(
-            f"event_fields.csv uses the location {', '.join(wrong)}, which the {source} source doesn't have. "
-            f"Use one of: {', '.join(sorted(allowed))}, or change source in settings.toml."
+            f"event_fields.csv uses {kind} {name} data doesn't have: {', '.join(wrong)}. "
+            f"These are {other} locations, so this plan is made for {other}; {name} has only: "
+            f"{', '.join(sorted(allowed))}. {fix}"
         )
     if source == "bigquery":
         check_plain_names(rows)
@@ -256,10 +268,11 @@ def check_row_widths(text: str, file_name: str) -> None:
             raise ValueError(f"{file_name}: line {line} {cause}.")
 
 
-def read_plan_csv(source: Path | io.BytesIO, file_name: str, **options) -> pd.DataFrame:
+def read_plan_csv(source: Path | io.BytesIO, file_name: str) -> pd.DataFrame:
     """Read a plan file from a path or an upload, stopping with a clear message when it can't be read as written.
 
-    Only empty cells count as blank, so values like NA (North America) are read as written.
+    Every value is read as text, as written: names like 404 stay names, and dates like 20201225 stay dates. Only empty
+    cells count as blank, so values like NA (North America) are read as written.
     """
     raw = source.read_bytes() if isinstance(source, Path) else source.getvalue()
     try:
@@ -271,7 +284,7 @@ def read_plan_csv(source: Path | io.BytesIO, file_name: str, **options) -> pd.Da
         raise ValueError(f"{file_name} is empty.")
     check_row_widths(text, file_name)
     try:
-        return pd.read_csv(io.StringIO(text), keep_default_na=False, na_values=[""], **options)
+        return pd.read_csv(io.StringIO(text), dtype=str, keep_default_na=False, na_values=[""])
     except pd.errors.ParserError as error:
         raise ValueError(f"{file_name} can't be read as a CSV file: {str(error).strip()}.") from error
 
@@ -378,6 +391,45 @@ PLAN_CHECKS = {
 }
 
 
+def check_event_case(events: pd.DataFrame) -> None:
+    """Stop when events.csv lists two events DuckDB would read from one table, since its table names ignore case."""
+    clash = sorted(set(events.loc[events["event_name"].str.lower().duplicated(keep=False), "event_name"]))
+    if clash:
+        raise ValueError(
+            f"events.csv lists {', '.join(clash)}, which DuckDB reads from the same table, "
+            "since its table names ignore case. Keep one."
+        )
+
+
+def check_plan_folder(folder: Path, source: str) -> None:
+    """Stop with a clear message when a folder chosen in Setup isn't a tracking plan this source can audit.
+
+    events.csv and event_fields.csv must be there, and every plan file there must pass the checks the audit runs.
+    """
+    if not folder.is_dir():
+        raise ValueError(f"No folder at {folder}.")
+    plans = {}
+    for file_name, check in PLAN_CHECKS.items():
+        path = folder / file_name
+        if not path.exists():
+            if file_name in ("events.csv", "event_fields.csv"):
+                raise ValueError(f"The tracking plan folder {folder} has no {file_name}.")
+            continue
+        plans[file_name] = read_plan_csv(path, file_name)
+        check(plans[file_name])
+    name = SOURCES[source]
+    check_locations(
+        plans["event_fields.csv"],
+        source,
+        f"Set the tracking plan folder to one made for {name} (e.g. {SOURCE_DEFAULTS[source]['plan_dir']}), "
+        "or replace event_fields.csv below.",
+    )
+    check_field_events(plans["event_fields.csv"], plans["events.csv"])
+    check_dependency_events(plans.get("event_dependencies.csv"), plans["events.csv"])
+    if source == "duckdb":
+        check_event_case(plans["events.csv"])
+
+
 def load_dependencies() -> pd.DataFrame | None:
     """Read and check the event dependencies, or return None if the plan has none."""
     path = plan_dir() / "event_dependencies.csv"
@@ -414,7 +466,7 @@ def load_holidays() -> dict[str, str]:
     path = plan_dir() / "calendar.csv"
     if not path.exists():
         return {}
-    calendar = read_plan_csv(path, "calendar.csv", dtype={"date": str})
+    calendar = read_plan_csv(path, "calendar.csv")
     check_calendar(calendar)
     observed = calendar["observed"].fillna("")
     labels = calendar["name"].where(observed == "", calendar["name"] + ": " + observed)

@@ -2,7 +2,7 @@
 
 import duckdb
 import pytest
-from google.api_core.exceptions import NotFound
+from google.api_core.exceptions import Forbidden, NotFound
 from google.auth.exceptions import DefaultCredentialsError
 
 import bq
@@ -24,8 +24,47 @@ class FailingClient:
 def test_a_bigquery_error_is_shown_as_a_message(monkeypatch):
     monkeypatch.setattr(bq.bigquery, "Client", FailingClient)
 
-    with pytest.raises(ValueError, match="BigQuery could not run the query: 404 Dataset project:dataset was not found"):
+    with pytest.raises(
+        ValueError, match=r"BigQuery could not run the query: Dataset project:dataset was not found\. Check the table"
+    ):
         bq.run_query("SELECT 1")
+
+
+def test_a_bigquery_job_error_shows_only_what_went_wrong(monkeypatch):
+    class DeniedClient(FailingClient):
+        def query(self, sql):
+            # As a failed query job raises it: the request URL, BigQuery's list of problems, then its job footer.
+            denied = "Access Denied: Dataset p:no_such_dataset: Permission bigquery.tables.list denied"
+            raise Forbidden(
+                f"GET https://bigquery.googleapis.com/bigquery/v2/projects/p/queries/abc?location=US: {denied}"
+                "\n\nLocation: US\nJob ID: abc\n",
+                errors=[{"reason": "accessDenied", "message": denied}, {"reason": "accessDenied", "message": denied}],
+            )
+
+    monkeypatch.setattr(bq.bigquery, "Client", DeniedClient)
+
+    with pytest.raises(ValueError) as caught:
+        bq.run_query("SELECT 1")
+
+    assert str(caught.value) == (
+        "BigQuery could not run the query: Access Denied: Dataset p:no_such_dataset: "
+        "Permission bigquery.tables.list denied. Check the table, billing project and your login."
+    )
+
+
+def test_a_bigquery_error_without_a_list_of_problems_loses_its_url_and_job_footer(monkeypatch):
+    class TimedOutClient(FailingClient):
+        def query(self, sql):
+            raise NotFound(
+                "GET https://bigquery.googleapis.com/x: Not found: Job p:US.abc\n\nLocation: US\nJob ID: abc\n"
+            )
+
+    monkeypatch.setattr(bq.bigquery, "Client", TimedOutClient)
+
+    with pytest.raises(ValueError) as caught:
+        bq.run_query("SELECT 1")
+
+    assert str(caught.value).startswith("BigQuery could not run the query: Not found: Job p:US.abc. Check")
 
 
 def test_no_bigquery_login_is_shown_as_a_message(monkeypatch):
@@ -40,7 +79,7 @@ def test_no_bigquery_login_is_shown_as_a_message(monkeypatch):
 
 def test_a_database_that_is_not_duckdb_is_shown_as_a_message(tmp_path, monkeypatch):
     (tmp_path / "shop.duckdb").write_bytes(b"not a database")
-    monkeypatch.setattr(run_duck, "ROOT", tmp_path)
+    monkeypatch.setattr(run_duck, "APP_FOLDER", tmp_path)
     monkeypatch.setattr(run_duck, "load_settings", lambda: DEFAULTS | {"database": "shop.duckdb"})
 
     with pytest.raises(ValueError, match="Could not open the database at"):
@@ -115,3 +154,82 @@ def test_a_duckdb_query_error_is_shown_as_a_message(tmp_path, monkeypatch):
 
     with pytest.raises(ValueError, match=r"DuckDB could not run the checks: .*Referenced column not found"):
         run_duck.run_all_checks_duckdb()
+
+
+def test_duckdb_dates_with_no_data_say_which_dates_the_data_covers(tmp_path, monkeypatch):
+    small_shop(tmp_path, monkeypatch, "purchase,tax,column,number,yes,metric,active,event,revenue\n")
+    shop_settings = run_duck.load_settings()
+    monkeypatch.setattr(
+        run_duck, "load_settings", lambda: shop_settings | {"start_date": "20201101", "end_date": "20210131"}
+    )
+
+    with pytest.raises(ValueError) as caught:
+        run_duck.run_all_checks_duckdb()
+
+    assert str(caught.value) == (
+        "No records between Nov 1, 2020 and Jan 31, 2021. "
+        "The data runs from Jan 5, 2026 to Jan 6, 2026: set the dates in Setup within that."
+    )
+
+
+def test_duckdb_event_dates_that_arent_days_are_left_out_of_the_dates_the_data_covers(tmp_path, monkeypatch):
+    small_shop(tmp_path, monkeypatch, "purchase,tax,column,number,yes,metric,active,event,revenue\n")
+    with duckdb.connect(str(tmp_path / "shop.duckdb")) as con:
+        con.sql("CREATE TABLE refund AS SELECT * FROM (VALUES ('01/05/2026'), (''), ('20261399')) AS t(event_date)")
+    shop_settings = run_duck.load_settings()
+    monkeypatch.setattr(
+        run_duck, "load_settings", lambda: shop_settings | {"start_date": "20201101", "end_date": "20210131"}
+    )
+
+    with pytest.raises(ValueError, match=r"The data runs from Jan 5, 2026 to Jan 6, 2026: set the dates"):
+        run_duck.run_all_checks_duckdb()
+
+
+def test_duckdb_data_with_no_readable_event_dates_says_so(tmp_path):
+    database = tmp_path / "odd.duckdb"
+    with duckdb.connect(str(database)) as con:
+        con.sql("CREATE TABLE refund AS SELECT * FROM (VALUES ('01/05/2026'), ('')) AS t(event_date)")
+        assert run_duck.duck.data_dates(con) is None
+
+
+@pytest.mark.parametrize("project", ["", "  "])
+def test_a_bigquery_run_without_a_billing_project_says_to_set_it(monkeypatch, project):
+    monkeypatch.setattr(bq, "load_settings", lambda: DEFAULTS | {"billing_project": project})
+    monkeypatch.setattr(bq.bigquery, "Client", None)  # Never reached: the message comes before any query.
+
+    with pytest.raises(ValueError, match=r"^No billing project is set\. Enter the Google Cloud project"):
+        bq.run_query("SELECT 1")
+
+
+def test_duckdb_event_tables_with_no_rows_say_the_data_has_none(tmp_path, monkeypatch):
+    small_shop(tmp_path, monkeypatch, "purchase,tax,column,number,yes,metric,active,event,revenue\n")
+    with duckdb.connect(str(tmp_path / "shop.duckdb")) as con:
+        con.sql("DELETE FROM purchase")
+
+    with pytest.raises(ValueError) as caught:
+        run_duck.run_all_checks_duckdb()
+
+    assert str(caught.value) == (
+        "No records between Jan 1, 2026 and Jan 31, 2026. "
+        "The data has no records at all: its event tables are empty, or it has none."
+    )
+
+
+def test_duckdb_rows_without_readable_dates_still_say_the_dates_cant_be_read(tmp_path, monkeypatch):
+    small_shop(tmp_path, monkeypatch, "purchase,tax,column,number,yes,metric,active,event,revenue\n")
+    with duckdb.connect(str(tmp_path / "shop.duckdb")) as con:
+        con.sql("DELETE FROM purchase")
+        con.sql("CREATE TABLE refund AS SELECT * FROM (VALUES ('01/05/2026')) AS t(event_date)")
+
+    with pytest.raises(ValueError, match=r"The data has no records with an event_date the audit can read"):
+        run_duck.run_all_checks_duckdb()
+
+
+def test_has_rows_counts_any_event_tables_row_whatever_its_date(tmp_path):
+    with duckdb.connect(str(tmp_path / "odd.duckdb")) as con:
+        assert not run_duck.duck.has_rows(con)  # No event tables at all.
+        con.sql("CREATE TABLE refund AS SELECT * FROM (VALUES ('01/05/2026')) AS t(event_date)")
+        con.sql("CREATE TABLE empty_one (event_date VARCHAR)")
+        assert run_duck.duck.has_rows(con)
+        con.sql("DELETE FROM refund")
+        assert not run_duck.duck.has_rows(con)

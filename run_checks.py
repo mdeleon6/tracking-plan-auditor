@@ -13,6 +13,7 @@ from build_sql import (
     daily_coverage_sql,
     field_coverage_sql,
     ga4_schema_sql,
+    ga4_table_dates_sql,
     items_coverage_per_event_sql,
     items_coverage_per_product_sql,
     value_type_sql,
@@ -21,6 +22,7 @@ from checks import (
     CO_MISSING_COLUMNS,
     audit_events,
     check_has_data,
+    covered_dates_hint,
     find_coverage_drops,
     find_coverage_shifts,
     find_dependency_breaks,
@@ -30,6 +32,7 @@ from checks import (
     find_missing_days,
     find_repeated_item_counts,
     find_type_mismatches,
+    format_date,
 )
 from plan import (
     SOURCE_LOCATIONS,
@@ -66,9 +69,15 @@ def ga4_schema(settings: dict) -> dict[str, set[str]]:
     """
     columns = run_query(ga4_schema_sql(settings["table"], settings["start_date"], settings["end_date"]))
     if not columns["in_range"].any():
+        # One more metadata query, only when there is nothing to audit, to say which dates the export covers.
+        days = run_query(ga4_table_dates_sql(settings["table"]))
+        first, last = (days["first_day"].iloc[0], days["last_day"].iloc[0]) if not days.empty else (None, None)
+        if pd.isna(first):
+            raise ValueError(f"No daily tables match {settings['table']}. Check the table in Setup.")
+        start, end = settings["start_date"], settings["end_date"]
         raise ValueError(
-            f"No tables match {settings['table']} between {settings['start_date']} and {settings['end_date']}. "
-            "Check the table and the dates in Setup."
+            f"No tables match {settings['table']} between {format_date(start)} and {format_date(end)}. "
+            + covered_dates_hint(start, end, first, last, "Its daily tables run")
         )
     schema: dict[str, set[str]] = {}
     for path, data_type in zip(columns["field_path"], columns["data_type"], strict=True):

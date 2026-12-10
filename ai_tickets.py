@@ -156,7 +156,12 @@ def describe_all(results: dict) -> dict[str, list[str]]:
         ),
         "type_mismatches": describe_type_mismatches(results["type_mismatches"], field_uses, period),
         "missing_days": describe_missing_days(
-            results["missing_days"], results["daily_event_counts"], severities, event_uses
+            results["missing_days"],
+            results["daily_event_counts"],
+            severities,
+            event_uses,
+            settings["start_date"],
+            settings["end_date"],
         ),
         "low_days": (
             describe_low_days_together(
@@ -164,11 +169,19 @@ def describe_all(results: dict) -> dict[str, list[str]]:
                 severities,
                 holidays,
                 event_uses,
+                period,
                 min_events=settings["low_day_min_events"],
                 min_ratio=min_ratio,
             )
             + describe_low_days_by_event(
-                separate, together, results["missing_days"], severities, holidays, event_uses, min_ratio=min_ratio
+                separate,
+                together,
+                results["missing_days"],
+                severities,
+                holidays,
+                event_uses,
+                period,
+                min_ratio=min_ratio,
             )
         ),
         "dependency_breaks": describe_dependency_breaks(results["dependency_breaks"], event_uses, period),

@@ -9,6 +9,7 @@ from checks import (
     daily_field_coverage,
     find_coverage_drops,
     find_coverage_shifts,
+    find_days_without_data,
     find_dependency_breaks,
     find_deprecated_events,
     find_field_gaps,
@@ -34,6 +35,7 @@ from describe import (
     describe_type_mismatches,
     format_day_with_holiday,
     group_consecutive_dates,
+    plural,
 )
 
 
@@ -156,6 +158,56 @@ def test_finds_days_an_event_is_missing():
     assert result == {"add_to_cart": {"20201102"}}
 
 
+def test_finds_days_when_no_event_arrived_at_all():
+    # Nov 3 has no rows for any event, and Nov 5 is after the last day with data.
+    daily = pd.DataFrame(
+        {
+            "event_date": ["20201101", "20201102", "20201104", "20201101", "20201102", "20201104"],
+            "event_name": ["page_view"] * 3 + ["purchase"] * 3,
+            "event_count": [100, 120, 90, 10, 8, 9],
+        }
+    )
+
+    assert find_missing_days(daily) == {}
+    assert find_days_without_data(daily, "20201101", "20201105") == {"20201103", "20201105"}
+
+
+def test_describes_days_with_no_data_at_all_once_for_every_event():
+    daily = pd.DataFrame(
+        {
+            "event_date": ["20201101", "20201102", "20201104", "20201101", "20201104"],
+            "event_name": ["page_view", "page_view", "page_view", "purchase", "purchase"],
+            "event_count": [100, 120, 90, 10, 9],
+        }
+    )
+
+    problems = describe_missing_days(find_missing_days(daily), daily, {}, {}, "20201101", "20201104")
+
+    assert len(problems) == 2
+    assert "Event: all events" in problems[0]
+    assert "Days with no data for any event: 1 of 4." in problems[0]
+    assert "- Nov 3, 2020" in problems[0]
+    assert "Event: purchase" in problems[1]
+    assert "Days with no data for this event: 1 of 4." in problems[1]
+    assert "Total events received on the 2 days with data: 19." in problems[1]
+    assert "On another 1 day no event arrived at all" in problems[1]
+    assert "Events with data on every day of the period that had any data: page_view." in problems[1]
+
+
+def test_says_none_when_no_event_has_data_on_every_day():
+    daily = pd.DataFrame(
+        {
+            "event_date": ["20201101", "20201102"],
+            "event_name": ["page_view", "purchase"],
+            "event_count": [100, 10],
+        }
+    )
+
+    problems = describe_missing_days(find_missing_days(daily), daily, {}, {}, "20201101", "20201102")
+
+    assert all("Events with data on every day of the period: none." in problem for problem in problems)
+
+
 def test_finds_low_days_compared_with_same_weekday():
     daily = pd.DataFrame(
         {
@@ -268,7 +320,7 @@ def test_describes_missing_days_with_counts_and_stretches():
     )
     missing = {"add_to_cart": {"20201102", "20201103"}}
 
-    problems = describe_missing_days(missing, daily, {"add_to_cart": "high"}, {})
+    problems = describe_missing_days(missing, daily, {"add_to_cart": "high"}, {}, "20201101", "20201104")
 
     assert len(problems) == 1
     assert "Days with no data for this event: 2 of 4." in problems[0]
@@ -290,7 +342,7 @@ def test_describes_dates_shared_with_other_events():
         "select_item": {"20201103", "20201104"},
     }
 
-    problems = describe_missing_days(missing, daily, {}, {})
+    problems = describe_missing_days(missing, daily, {}, {}, "20201101", "20201104")
 
     assert "select_item also has no data on 1 of these days: Nov 3, 2020." in problems[0]
     assert "add_to_cart also has" not in problems[0]
@@ -332,11 +384,19 @@ def test_describes_low_days_for_one_event():
     missing = {"purchase": {"20201201", "20201202"}}
 
     problems = describe_low_days_by_event(
-        separate, together, missing, {"purchase": "high"}, {}, {"purchase": "orders, revenue"}
+        separate,
+        together,
+        missing,
+        {"purchase": "high"},
+        {},
+        {"purchase": "orders, revenue"},
+        "Nov 1, 2020 to Jan 31, 2021",
     )
     problem = problems[0]
 
     assert len(problems) == 1
+    assert "below 50% of its typical count" in problem
+    assert "Data period: Nov 1, 2020 to Jan 31, 2021." in problem
     assert "Tracking plan rating if this event stopped arriving entirely: High." in problem
     assert "- Nov 5, 2020: 26 events, typical 54, 48.1% of typical" in problem
     assert problem.count("This event was also below threshold") == 1
@@ -359,17 +419,20 @@ def test_describes_days_when_many_events_drop_together():
     holidays = {"20201224": "Christmas Eve", "20201225": "Christmas Day"}
     uses = {"purchase": "orders"}
 
-    problem = describe_low_days_together(together, severities, holidays, uses)[0]
+    period = "Nov 1, 2020 to Jan 31, 2021"
+    problem = describe_low_days_together(together, severities, holidays, uses, period)[0]
 
+    assert "each below 50% of their typical count" in problem
+    assert f"Data period: {period}." in problem
     assert "Days listed: 2. Different events affected: 2." in problem
     assert "rated High in the tracking plan if they stopped arriving entirely: purchase." in problem
     assert "- Dec 24, 2020 (Christmas Eve): 2 events below threshold: purchase 30.0%, view_item 40.0%" in problem
     assert "used in, according to the tracking plan: purchase: orders." in problem
     assert "Days each affected event was below threshold, out of the days listed: purchase 2, view_item 1." in problem
 
-    no_ratings = describe_low_days_together(together, {}, holidays, uses)[0]
+    no_ratings = describe_low_days_together(together, {}, holidays, uses, period)[0]
     assert "if they stopped arriving entirely: none." in no_ratings
-    assert describe_low_days_together(together.iloc[0:0], severities, holidays, uses) == []
+    assert describe_low_days_together(together.iloc[0:0], severities, holidays, uses, period) == []
 
 
 def test_adds_holiday_name_to_date():
@@ -637,6 +700,32 @@ def test_describes_coverage_shifts():
         "- quantity on Dec 9, 2020: 57 of 100 (57.0%), previous 7 days combined 88.6%, next day with data 58.0%, still more than 10 points below the previous 7 days combined"
         in lines
     )
+
+
+def test_counts_of_one_are_written_in_the_singular():
+    assert plural(1, "day") == "1 day"
+    assert plural(0, "day") == "0 days"
+    assert plural(2, "time") == "2 times"
+
+
+def test_coverage_shifts_against_one_previous_day_say_day():
+    shifts = pd.DataFrame(
+        {
+            "event_name": ["add_to_cart"],
+            "field_name": ["quantity"],
+            "event_date": ["20201209"],
+            "present": [57],
+            "total": [100],
+            "coverage": [0.57],
+            "before": [0.886],
+            "after": [0.58],
+        }
+    )
+
+    lines = describe_coverage_shifts(shifts, "add_to_cart", {"quantity"}, window=1)
+
+    assert "previous 1 day with data combined" in lines[0]
+    assert "previous 1 day combined 88.6%" in lines[1]
 
 
 def test_describes_event_audit():
@@ -955,3 +1044,25 @@ def test_an_items_field_on_an_event_without_products_is_not_called_a_typo():
     assert "No add_to_cart record in the data period had any products" in problem
     assert "never appeared" not in problem
     assert "typo" not in problem
+
+
+def test_no_data_message_says_when_the_data_has_no_records_at_all():
+    from checks import no_data_message
+
+    assert no_data_message("20201101", "20210131", None) == (
+        "No records between Nov 1, 2020 and Jan 31, 2021. The data has no records with an event_date the audit can "
+        "read (a date, or text like 20260105 or 2026-01-05)."
+    )
+
+
+def test_no_data_message_tells_dates_outside_the_data_to_move_and_dates_in_a_gap_to_pick_days_with_data():
+    from checks import no_data_message
+
+    covered = ("20201101", "20210131")
+
+    assert no_data_message("20250101", "20250131", covered).endswith(
+        "The data runs from Nov 1, 2020 to Jan 31, 2021: set the dates in Setup within that."
+    )
+    assert no_data_message("20201205", "20201220", covered).endswith(
+        "The data runs from Nov 1, 2020 to Jan 31, 2021, with a gap over those dates: pick dates in Setup that have data."
+    )

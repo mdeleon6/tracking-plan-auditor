@@ -103,7 +103,7 @@ def test_checks_and_descriptions_use_the_thresholds_in_settings(results, monkeyp
     text = "\n".join(describe_all(looser)["field_gaps"])
 
     assert list(looser["field_gaps"]["field_name"]) == ["shipping_tier"]
-    assert "below 0.95" in text
+    assert "below 95%." in text
 
 
 def test_a_new_run_has_every_table_and_column_the_app_reads(results):

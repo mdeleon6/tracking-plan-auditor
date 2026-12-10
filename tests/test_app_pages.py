@@ -4,6 +4,7 @@ import pickle
 from pathlib import Path
 
 import pandas as pd
+import pytest
 from streamlit.testing.v1 import AppTest
 
 import settings
@@ -94,6 +95,10 @@ def save_settings(page: AppTest) -> AppTest:
     return next(button for button in page.button if button.label == "Save settings").click().run()
 
 
+def change_billing_project(page: AppTest) -> None:
+    next(box for box in page.text_input if box.label == "Billing project").input("another-project")
+
+
 def test_setup_refuses_a_table_the_scans_cant_read(tmp_path, monkeypatch):
     page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
     before = copy.read_text(encoding="utf-8")
@@ -113,6 +118,7 @@ def test_setup_explains_a_settings_file_it_cant_save(tmp_path, monkeypatch):
         raise PermissionError(13, "Permission denied")
 
     monkeypatch.setattr(Path, "write_text", locked)
+    change_billing_project(page)
     page = save_settings(page)
 
     assert not page.exception
@@ -138,3 +144,694 @@ def test_results_page_shows_items_fields_without_products_apart_from_never_seen_
     param = shown[shown["field_name"] == "test_param"].iloc[0]
     assert item["no_products"] and not item["never_seen"]
     assert param["never_seen"] and not param["no_products"]
+
+
+def test_results_page_shows_chances_as_sortable_numbers_to_four_decimals():
+    import json
+
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    pairs = results["co_missing"]
+    results["co_missing"] = pairs.assign(chance=[1.1e-311, 0.0123] + [0.5] * (len(pairs) - 2))
+
+    page = render_results(results)
+
+    assert not page.exception
+    shown = page.dataframe[1]
+    assert list(shown.value["chance"].iloc[:2]) == [1.1e-311, 0.0123]
+    assert json.loads(shown.proto.columns)["chance"]["type_config"]["format"] == "%.4f"
+
+
+def test_results_page_lists_the_dates_each_event_had_no_data():
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    results["missing_days"] = {"purchase": {"20260210", "20260211", "20260212", "20260301"}, "refund": set()}
+
+    page = render_results(results)
+
+    assert not page.exception
+    missing = next(table.value for table in page.dataframe if "From" in table.value.columns)
+    assert missing.to_dict("records") == [
+        {"Event": "purchase", "From": pd.Timestamp("2026-02-10"), "To": pd.Timestamp("2026-02-12"), "Days": 3},
+        {"Event": "purchase", "From": pd.Timestamp("2026-03-01"), "To": pd.Timestamp("2026-03-01"), "Days": 1},
+    ]
+
+
+def test_saving_settings_drops_the_saved_run(tmp_path, monkeypatch):
+    import last_run
+
+    page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    page.session_state["results"] = pickle.loads(SNAPSHOT.read_bytes())
+    last_run.LAST_RUN.write_bytes(b"a saved run")
+
+    change_billing_project(page)
+    page = save_settings(page)
+
+    assert not page.exception
+    assert "results" not in page.session_state
+    assert not last_run.LAST_RUN.exists()
+
+
+def test_saving_unchanged_settings_keeps_the_run_and_its_drafts(tmp_path, monkeypatch):
+    import last_run
+
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    before = copy.read_bytes()
+    page.session_state["results"] = pickle.loads(SNAPSHOT.read_bytes())
+    last_run.LAST_RUN.write_bytes(b"a saved run")
+
+    page = save_settings(page)
+
+    assert not page.exception
+    assert "results" in page.session_state
+    assert last_run.LAST_RUN.read_bytes() == b"a saved run"
+    assert copy.read_bytes() == before
+    assert page.success[0].value == "No changes to save. The last run is kept."
+
+
+def test_saving_unchanged_settings_without_a_run_just_says_nothing_changed(tmp_path, monkeypatch):
+    page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
+
+    page = save_settings(page)
+
+    assert page.success[0].value == "No changes to save."
+
+
+def test_setup_stops_the_date_picker_before_days_still_loading(tmp_path, monkeypatch):
+    from datetime import date, timedelta
+
+    page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
+
+    # The default 3 loading days leave out today and the 3 days before it.
+    assert page.date_input[0].max == date.today() - timedelta(days=4)
+
+
+def test_setup_refuses_dates_that_end_within_new_loading_days(tmp_path, monkeypatch):
+    from datetime import date, timedelta
+
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    before = copy.read_text(encoding="utf-8")
+    page.date_input[0].set_value((date(2020, 11, 1), date.today() - timedelta(days=4)))
+    next(box for box in page.number_input if box.label == "Days a day's data keeps arriving").set_value(7)
+
+    page = save_settings(page)
+
+    assert not page.exception
+    assert "may still be arriving (loading_days = 7)" in page.error[0].value
+    assert copy.read_text(encoding="utf-8") == before
+
+
+def test_more_loading_days_save_when_only_the_other_sources_dates_are_too_late(tmp_path, monkeypatch):
+    # DuckDB's dates aren't shown while BigQuery is picked, so they can't block saving BigQuery's settings.
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    text = copy.read_text(encoding="utf-8").replace('duckdb_end_date = "20260331"', 'duckdb_end_date = "29991231"')
+    copy.write_text(text, encoding="utf-8")
+    page = page.run()
+    next(box for box in page.number_input if box.label == "Days a day's data keeps arriving").set_value(30)
+
+    page = save_settings(page)
+
+    assert not page.exception
+    assert not page.error
+    assert settings.load_settings()["loading_days"] == 30
+
+
+def test_setup_moves_the_other_sources_late_dates_back_to_the_latest_day_and_says_so(tmp_path, monkeypatch):
+    from datetime import date, timedelta
+
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    text = copy.read_text(encoding="utf-8").replace('duckdb_start_date = "20260101"', 'duckdb_start_date = "29990101"')
+    copy.write_text(text.replace('duckdb_end_date = "20260331"', 'duckdb_end_date = "29991231"'), encoding="utf-8")
+
+    page = choose_duckdb(page.run())
+
+    latest = date.today() - timedelta(days=4)
+    assert not page.exception
+    assert page.date_input[0].value == (latest, latest)
+    assert "The DuckDB dates saved end on Dec 31, 2999" in page.info[0].value
+
+    page = save_settings(page)
+
+    assert not page.error
+    assert settings.load_settings()["duckdb_end_date"] == f"{latest:%Y%m%d}"
+
+
+def test_setup_caps_loading_days_at_365(tmp_path, monkeypatch):
+    page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
+
+    assert next(box for box in page.number_input if box.label == "Days a day's data keeps arriving").max == 365
+
+
+def test_setup_refuses_bigquery_without_a_billing_project(tmp_path, monkeypatch):
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    before = copy.read_text(encoding="utf-8")
+    next(box for box in page.text_input if box.label == "Billing project").input("  ")
+
+    page = save_settings(page)
+
+    assert not page.exception
+    assert page.error[0].value == "Enter the billing project: the Google Cloud project charged for the queries."
+    assert copy.read_text(encoding="utf-8") == before
+
+
+def test_setup_opens_a_duckdb_settings_file_without_a_table_or_billing_project(tmp_path, monkeypatch):
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    lines = copy.read_text(encoding="utf-8").splitlines()
+    kept = [line for line in lines if not line.startswith(("table =", "billing_project ="))]
+    copy.write_text("\n".join(kept).replace('source = "bigquery"', 'source = "duckdb"'), encoding="utf-8")
+
+    page = page.run()
+
+    assert not page.exception
+    assert not page.error
+
+
+def test_results_page_shows_typical_counts_without_a_trailing_decimal():
+    import json
+
+    page = render_results(pickle.loads(SNAPSHOT.read_bytes()))
+
+    low_days = next(table for table in page.dataframe if "weekday" in table.value.columns)
+    assert json.loads(low_days.proto.columns)["typical"]["type_config"]["format"] == "localized"
+
+
+def test_results_page_says_so_when_a_check_found_nothing():
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    for key in (
+        "field_gaps",
+        "co_missing",
+        "coverage_drops",
+        "coverage_shifts",
+        "low_days",
+        "type_mismatches",
+        "dependency_breaks",
+        "repeated_item_counts",
+    ):
+        results[key] = results[key].iloc[0:0]
+    results["missing_days"] = {}
+
+    page = render_results(results)
+
+    assert not page.exception
+    assert len(page.dataframe) == 0
+    messages = [message.value for message in page.success]
+    assert len(messages) == 9
+    assert "Every required field reached 99% coverage." in messages
+
+
+def test_results_page_leaves_out_the_no_products_column_when_no_listed_field_is_a_product_field():
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    gaps = results["field_gaps"]
+    results["field_gaps"] = gaps[gaps["location"] != "items"]
+
+    page = render_results(results)
+
+    assert not page.exception
+    listed = next(table.value for table in page.dataframe if "never_seen" in table.value.columns)
+    assert "no_products" not in listed.columns
+
+
+def make_database(tmp_path: Path) -> Path:
+    """A small DuckDB database with one event table, as Setup accepts."""
+    import duckdb
+
+    database = tmp_path / "shop.duckdb"
+    with duckdb.connect(str(database)) as con:
+        con.sql("CREATE TABLE purchase AS SELECT DATE '2026-01-05' AS event_date, 1.5 AS tax")
+    return database
+
+
+def choose_duckdb(page: AppTest) -> AppTest:
+    return page.segmented_control[0].set_value("duckdb").run()
+
+
+def text_box(page: AppTest, label: str):
+    return next(box for box in page.text_input if box.label == label)
+
+
+def test_setup_shows_only_the_chosen_sources_fields(tmp_path, monkeypatch):
+    page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    labels = {box.label for box in page.text_input}
+    assert {"GA4 export table", "Billing project"} <= labels
+    assert "DuckDB database file" not in labels
+
+    page = choose_duckdb(page)
+
+    labels = {box.label for box in page.text_input}
+    assert "DuckDB database file" in labels
+    assert not {"GA4 export table", "Billing project"} & labels
+
+
+def test_setup_switches_to_a_duckdb_database_and_its_plan(tmp_path, monkeypatch):
+    page, _copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    database = make_database(tmp_path)
+    page = choose_duckdb(page)
+    text_box(page, "DuckDB database file").input(str(database))
+    text_box(page, "Tracking plan folder").input(str(ROOT / "samples" / "shop_plan"))
+
+    page = save_settings(page)
+
+    assert not page.exception
+    assert not page.error
+    saved = settings.load_settings()
+    assert (saved["source"], saved["database"]) == ("duckdb", str(database))
+    assert saved["plan_dir"] == str(ROOT / "samples" / "shop_plan")
+    # The BigQuery settings are kept for switching back.
+    assert saved["table"] == "bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_*"
+
+
+def test_setup_refuses_a_database_file_that_isnt_there(tmp_path, monkeypatch):
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    before = copy.read_text(encoding="utf-8")
+    page = choose_duckdb(page)
+    text_box(page, "DuckDB database file").input(str(tmp_path / "missing.duckdb"))
+
+    page = save_settings(page)
+
+    assert "No database at" in page.error[0].value
+    assert copy.read_text(encoding="utf-8") == before
+
+
+def test_setup_refuses_a_plan_the_chosen_source_cant_audit(tmp_path, monkeypatch):
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    before = copy.read_text(encoding="utf-8")
+    database = make_database(tmp_path)
+    page = choose_duckdb(page)
+    text_box(page, "DuckDB database file").input(str(database))
+    text_box(page, "Tracking plan folder").input("tracking_plan")  # The GA4 plan, with fields DuckDB doesn't have.
+
+    page = save_settings(page)
+
+    message = page.error[0].value
+    assert message.startswith("event_fields.csv uses locations DuckDB data doesn't have: device, ")
+    assert "These are BigQuery locations, so this plan is made for BigQuery; DuckDB has only: column." in message
+    assert message.endswith(
+        "Set the tracking plan folder to one made for DuckDB (e.g. samples/shop_plan), or replace event_fields.csv below."
+    )
+    assert copy.read_text(encoding="utf-8") == before
+
+
+def test_setup_refuses_a_plan_folder_that_isnt_there(tmp_path, monkeypatch):
+    page, _copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    text_box(page, "Tracking plan folder").input(str(tmp_path / "no_plan"))
+
+    page = save_settings(page)
+
+    assert "No folder at" in page.error[0].value
+
+
+@pytest.mark.parametrize(("found", "caption"), [(1, "1 problem found"), (2, "2 problems found")])
+def test_tickets_page_counts_problems_in_plain_english(found, caption):
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    results["events"] = {"missing_in_data": {"refund"}, "not_in_plan": set(), "deprecated_still_firing": set()}
+    if found == 2:
+        results["events"]["missing_in_data"].add("view_cart")
+    tickets = AppTest.from_file(str(ROOT / "app_pages" / "tickets.py"), default_timeout=60)
+    tickets.session_state["results"] = results
+
+    page = tickets.run()
+
+    assert not page.exception
+    assert any(caption_element.value.startswith(caption) for caption_element in page.caption)
+
+
+def test_results_page_shows_every_count_with_thousands_separators():
+    import json
+
+    page = render_results(pickle.loads(SNAPSHOT.read_bytes()))
+
+    formats = {
+        (label, config["label"]): config["type_config"].get("format")
+        for table in page.dataframe
+        for label, config in json.loads(table.proto.columns).items()
+        if config.get("type_config", {}).get("type") == "number"
+    }
+    assert formats
+    chance = formats.pop(("chance", "Chance"))  # A probability, not a count.
+    assert chance == "%.4f"
+    assert {fmt for fmt in formats.values()} == {"localized", "percent"}
+    assert all(metric.value.replace(",", "").isdigit() for metric in page.metric)
+
+
+def test_setup_can_switch_source_and_replace_the_plan_in_the_same_folder(tmp_path, monkeypatch):
+    import shutil
+
+    import plan
+
+    folder = tmp_path / "plan"
+    shutil.copytree(ROOT / "tracking_plan", folder)
+    monkeypatch.setattr(plan, "PLAN_DIR", folder)
+    page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    page = choose_duckdb(page)
+
+    # The plan is replaced first, while the saved source is still BigQuery.
+    for file_name in ("events.csv", "event_fields.csv", "event_dependencies.csv", "calendar.csv"):
+        content = (ROOT / "samples" / "shop_plan" / file_name).read_bytes()
+        page.file_uploader(key=f"upload_duckdb_{file_name}_0").set_value((file_name, content, "text/csv"))
+        page = page.run()
+        assert not page.error, page.error[0].value
+        page = page.button(key=f"use_duckdb_{file_name}_0").click().run()
+        assert (folder / file_name).read_bytes() == content
+        # The used file leaves the box, so it isn't offered again.
+        assert page.file_uploader(key=f"upload_duckdb_{file_name}_1").value is None
+
+    database = make_database(tmp_path)
+    text_box(page, "DuckDB database file").input(str(database))
+    text_box(page, "Tracking plan folder").input(str(folder))
+    page = save_settings(page)
+
+    assert not page.error, page.error[0].value
+    assert settings.load_settings()["source"] == "duckdb"
+
+
+def results_page_with_a_run_that_will_fail(monkeypatch, inputs: str | None) -> AppTest:
+    import last_run
+    import run_checks
+
+    def unreachable():
+        raise ValueError("BigQuery could not run the query: Service unavailable.")
+
+    monkeypatch.setattr(run_checks, "run_all_checks", unreachable)
+    page = AppTest.from_file(str(ROOT / "app_pages" / "results.py"), default_timeout=60)
+    page.session_state["results"] = pickle.loads(SNAPSHOT.read_bytes())
+    page.session_state["drafts"] = {"events_1": "A paid draft"}
+    page.session_state["inputs"] = inputs
+    last_run.LAST_RUN.write_bytes(b"the saved run")
+    return page.run()
+
+
+def test_a_failed_run_keeps_the_last_run_and_its_drafts(monkeypatch):
+    import last_run
+
+    page = results_page_with_a_run_that_will_fail(monkeypatch, last_run.inputs_fingerprint())
+
+    page = next(button for button in page.button if button.label == "Run audit").click().run()
+
+    assert not page.exception
+    assert "The results below are from the last run that worked." in page.error[0].value
+    assert page.session_state["drafts"] == {"events_1": "A paid draft"}
+    assert "Required fields below 99%" in [heading.value for heading in page.subheader]
+    assert last_run.LAST_RUN.read_bytes() == b"the saved run"
+
+
+def test_a_failed_run_drops_a_last_run_made_with_other_settings_or_plan_files(monkeypatch):
+    import last_run
+
+    page = results_page_with_a_run_that_will_fail(monkeypatch, "made with other plan files")
+
+    page = next(button for button in page.button if button.label == "Run audit").click().run()
+
+    assert not page.exception
+    assert page.error[0].value == "BigQuery could not run the query: Service unavailable."
+    assert "results" not in page.session_state
+    assert "drafts" not in page.session_state
+    # The file may hold another tab's run, so only the session's copy is dropped.
+    assert last_run.LAST_RUN.read_bytes() == b"the saved run"
+
+
+def test_setup_fills_in_the_chosen_sources_plan_folder_and_dates(tmp_path, monkeypatch):
+    from datetime import date
+
+    page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    assert text_box(page, "Tracking plan folder").value == "tracking_plan"
+
+    page = choose_duckdb(page)
+
+    assert text_box(page, "Tracking plan folder").value == "samples/shop_plan"
+    assert page.date_input[0].value == (date(2026, 1, 1), date(2026, 3, 31))
+    assert "The DuckDB plan, in" in page.caption[-1].value
+
+    page = page.segmented_control[0].set_value("bigquery").run()
+
+    assert text_box(page, "Tracking plan folder").value == "tracking_plan"
+    assert page.date_input[0].value == (date(2020, 11, 1), date(2021, 1, 31))
+
+
+def test_replacing_the_other_sources_plan_keeps_the_saved_run(tmp_path, monkeypatch):
+    import shutil
+
+    import last_run
+
+    shop_plan = tmp_path / "shop_plan"
+    shutil.copytree(ROOT / "samples" / "shop_plan", shop_plan)
+    copy = tmp_path / "settings.toml"
+    copy.write_text(
+        settings.settings_text(settings.load_settings() | {"duckdb_plan_dir": str(shop_plan)}), encoding="utf-8"
+    )
+    monkeypatch.setattr(settings, "SETTINGS_PATH", copy)
+    page = AppTest.from_file(str(ROOT / "app_pages" / "setup.py"), default_timeout=60)
+    page.session_state["results"] = pickle.loads(SNAPSHOT.read_bytes())
+    last_run.LAST_RUN.write_bytes(b"the saved BigQuery run")
+    page = choose_duckdb(page.run())
+
+    content = (ROOT / "samples" / "shop_plan" / "events.csv").read_bytes() + b"\n"
+    page.file_uploader(key="upload_duckdb_events.csv_0").set_value(("events.csv", content, "text/csv"))
+    page = page.run().button(key="use_duckdb_events.csv_0").click().run()
+
+    assert not page.exception
+    assert (shop_plan / "events.csv").read_bytes() == content
+    assert "Save settings with DuckDB to audit with it." in page.success[0].value
+    assert "results" in page.session_state
+    assert last_run.LAST_RUN.read_bytes() == b"the saved BigQuery run"
+
+
+@pytest.mark.parametrize(
+    ("content", "problem"),
+    [
+        (b"event_name,category\npurchase,shop\n", "Could not open the database at"),
+        (None, "has no event tables"),
+    ],
+)
+def test_setup_refuses_a_file_that_isnt_a_duckdb_database_of_events(tmp_path, monkeypatch, content, problem):
+    import duckdb
+
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    before = copy.read_text(encoding="utf-8")
+    database = tmp_path / "other.duckdb"
+    if content is None:
+        with duckdb.connect(str(database)) as con:
+            con.sql("CREATE TABLE users AS SELECT 'US' AS country")
+    else:
+        database.write_bytes(content)
+    page = choose_duckdb(page)
+    text_box(page, "DuckDB database file").input(str(database))
+
+    page = save_settings(page)
+
+    assert problem in page.error[0].value
+    assert copy.read_text(encoding="utf-8") == before
+
+
+def test_an_upload_for_one_sources_plan_does_not_show_under_the_others(tmp_path, monkeypatch):
+    page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    content = (ROOT / "tracking_plan" / "events.csv").read_bytes()
+    page.file_uploader(key="upload_bigquery_events.csv_0").set_value(("events.csv", content, "text/csv"))
+    page = page.run()
+    assert any(button.label == "Use the uploaded events.csv" for button in page.button)
+
+    page = choose_duckdb(page)
+
+    assert not page.exception
+    assert not any(button.label == "Use the uploaded events.csv" for button in page.button)
+
+
+def test_setup_shows_settings_changed_since_the_page_opened(tmp_path, monkeypatch):
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    assert text_box(page, "Tracking plan folder").value == "tracking_plan"
+
+    # Another tab saves a different plan folder.
+    copy.write_text(
+        settings.settings_text(settings.load_settings() | {"bigquery_plan_dir": "samples/shop_plan"}), encoding="utf-8"
+    )
+    page = page.run()
+
+    assert text_box(page, "Tracking plan folder").value == "samples/shop_plan"
+
+
+def test_an_upload_into_a_folder_both_sources_use_says_to_save_the_new_source_first(tmp_path, monkeypatch):
+    import shutil
+
+    import plan
+
+    folder = tmp_path / "plan"
+    shutil.copytree(ROOT / "tracking_plan", folder)
+    monkeypatch.setattr(plan, "PLAN_DIR", folder)  # Both sources read the same folder.
+    page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    page = choose_duckdb(page)
+    content = (ROOT / "samples" / "shop_plan" / "event_fields.csv").read_bytes()
+
+    page.file_uploader(key="upload_duckdb_event_fields.csv_0").set_value(("event_fields.csv", content, "text/csv"))
+    page = page.run().button(key="use_duckdb_event_fields.csv_0").click().run()
+
+    assert not page.exception
+    assert (folder / "event_fields.csv").read_bytes() == content
+    assert "Save settings with DuckDB before running the audit." in page.warning[0].value
+
+
+def test_uploading_a_plan_file_the_folder_already_holds_keeps_the_run(tmp_path, monkeypatch):
+    import shutil
+
+    import last_run
+    import plan
+
+    folder = tmp_path / "plan"
+    shutil.copytree(ROOT / "tracking_plan", folder)
+    monkeypatch.setattr(plan, "PLAN_DIR", folder)
+    page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    page.session_state["results"] = pickle.loads(SNAPSHOT.read_bytes())
+    last_run.LAST_RUN.write_bytes(b"a saved run")
+    content = (folder / "events.csv").read_bytes()
+
+    page.file_uploader(key="upload_bigquery_events.csv_0").set_value(("events.csv", content, "text/csv"))
+    page = page.run().button(key="use_bigquery_events.csv_0").click().run()
+
+    assert not page.exception
+    assert "already holds this file's contents" in page.success[0].value
+    assert "results" in page.session_state
+    assert last_run.LAST_RUN.read_bytes() == b"a saved run"
+
+
+def test_a_run_that_cant_be_fingerprinted_is_shown_but_not_saved(monkeypatch):
+    import last_run
+    import run_checks
+
+    monkeypatch.setattr(run_checks, "run_all_checks", lambda: pickle.loads(SNAPSHOT.read_bytes()))
+    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda: None)
+    page = AppTest.from_file(str(ROOT / "app_pages" / "results.py"), default_timeout=60).run()
+
+    page = next(button for button in page.button if button.label == "Run audit").click().run()
+
+    assert not page.exception
+    assert page.warning[0].value.startswith(
+        "This run couldn't be kept for next time: the settings or tracking plan files couldn't be read"
+    )
+    assert "Required fields below 99%" in [heading.value for heading in page.subheader]
+    assert not last_run.LAST_RUN.exists()
+
+
+@pytest.mark.parametrize(
+    ("save", "warning"),
+    [
+        ("raises", "This draft wasn't kept for next time: another tab is still saving. Download it below"),
+        ("unsaved run", "This draft wasn't kept for next time, as this run isn't saved. Download it below"),
+    ],
+)
+def test_a_draft_that_isnt_kept_says_so_and_points_to_its_download(monkeypatch, save, warning):
+    import ai_tickets
+    import last_run
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(ai_tickets, "draft_ticket", lambda problem: "# A drafted ticket\n**Severity:** High")
+    if save == "raises":
+
+        def busy():
+            raise OSError("another tab is still saving")
+
+        monkeypatch.setattr(last_run, "save", busy)
+    page = AppTest.from_file(str(ROOT / "app_pages" / "tickets.py"), default_timeout=60)
+    page.session_state["results"] = pickle.loads(SNAPSHOT.read_bytes())
+    page = page.run()
+
+    page = next(button for button in page.button if button.label == "Draft ticket").click().run()
+
+    assert not page.exception
+    assert page.warning[0].value.startswith(warning)
+    assert any(button.label == "Download ticket" for button in page.get("download_button"))
+
+
+def test_results_page_lists_days_no_event_arrived_once_for_all_events():
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    daily = results["daily_event_counts"]
+    results["daily_event_counts"] = daily[daily["event_date"] != "20201225"]
+
+    page = render_results(results)
+
+    assert not page.exception
+    missing = next(table for table in page.dataframe if "From" in table.value.columns).value
+    outage = missing[missing["Event"] == "No events at all"]
+    assert len(outage) == 1
+    assert outage.iloc[0]["Days"] == 1
+
+
+def test_setup_explains_a_missing_settings_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "SETTINGS_PATH", tmp_path / "settings.toml")
+
+    page = AppTest.from_file(str(ROOT / "app_pages" / "setup.py"), default_timeout=60).run()
+
+    assert not page.exception
+    assert "settings.toml is missing" in page.error[0].value
+    assert "git checkout settings.toml" in page.error[0].value
+
+
+def plan_folder_copy(tmp_path, monkeypatch) -> tuple[AppTest, Path]:
+    """Setup on a settings copy whose BigQuery plan folder is a copy of the GA4 plan the test can change."""
+    import shutil
+
+    folder = tmp_path / "plan"
+    shutil.copytree(ROOT / "tracking_plan", folder)
+    copy = tmp_path / "settings.toml"
+    copy.write_text(
+        settings.settings_text(settings.load_settings() | {"bigquery_plan_dir": str(folder)}), encoding="utf-8"
+    )
+    monkeypatch.setattr(settings, "SETTINGS_PATH", copy)
+    return AppTest.from_file(str(ROOT / "app_pages" / "setup.py"), default_timeout=60).run(), folder
+
+
+def without_refund(folder: Path) -> bytes:
+    """The folder's events.csv without the refund event, which event_dependencies.csv still names."""
+    lines = (folder / "events.csv").read_bytes().splitlines(keepends=True)
+    return b"".join(line for line in lines if not line.startswith(b"refund,"))
+
+
+def test_an_upload_that_disagrees_with_the_other_plan_files_is_allowed_with_a_warning(tmp_path, monkeypatch):
+    page, folder = plan_folder_copy(tmp_path, monkeypatch)
+    content = without_refund(folder)
+
+    page.file_uploader(key="upload_bigquery_events.csv_0").set_value(("events.csv", content, "text/csv"))
+    page = page.run()
+    assert "refund" in page.warning[0].value
+    assert "can still be used" in page.warning[0].value
+
+    page = page.button(key="use_bigquery_events.csv_0").click().run()
+
+    assert not page.exception
+    assert (folder / "events.csv").read_bytes() == content
+    assert "Replace the other file to match before running the audit." in page.warning[0].value
+    assert not page.success
+
+
+def test_replacing_a_file_in_a_deleted_plan_folder_says_the_folder_is_gone(tmp_path, monkeypatch):
+    import shutil
+
+    page, folder = plan_folder_copy(tmp_path, monkeypatch)
+    content = (folder / "calendar.csv").read_bytes()
+    page.file_uploader(key="upload_bigquery_calendar.csv_0").set_value(("calendar.csv", content, "text/csv"))
+    page = page.run()
+    shutil.rmtree(folder)
+
+    page = page.button(key="use_bigquery_calendar.csv_0").click().run()
+
+    assert not page.exception
+    assert f"calendar.csv couldn't be saved: the folder {folder} no longer exists." in page.error[0].value
+
+
+def test_saving_a_threshold_isnt_blocked_by_a_plan_midway_through_being_replaced(tmp_path, monkeypatch):
+    page, folder = plan_folder_copy(tmp_path, monkeypatch)
+    (folder / "events.csv").write_bytes(without_refund(folder))
+
+    change_billing_project(page)
+    page = save_settings(page)
+
+    assert not page.exception
+    assert not page.error
+    assert settings.load_settings()["billing_project"] == "another-project"
+
+
+def test_an_upload_isnt_warned_about_a_mismatch_between_two_other_files(tmp_path, monkeypatch):
+    page, folder = plan_folder_copy(tmp_path, monkeypatch)
+    (folder / "events.csv").write_bytes(without_refund(folder))  # events.csv and the dependencies now disagree.
+    content = (folder / "calendar.csv").read_bytes()
+
+    page.file_uploader(key="upload_bigquery_calendar.csv_0").set_value(("calendar.csv", content, "text/csv"))
+    page = page.run()
+
+    assert not page.exception
+    assert not page.warning

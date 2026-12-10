@@ -3,12 +3,34 @@
 from datetime import date, datetime
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
 
+import last_run
 from build_sql import check_table
-from plan import PLAN_CHECKS, check_locations, plan_dir, read_plan_csv
+from plan import (
+    PLAN_CHECKS,
+    check_dependency_events,
+    check_event_case,
+    check_field_events,
+    check_locations,
+    check_plan_folder,
+    plan_dir,
+    read_plan_csv,
+)
 from run_checks import DEMO
-from settings import MIN_FRACTION, SETTINGS_PATH, load_settings, settings_text
+from run_duck import check_database
+from settings import (
+    APP_FOLDER,
+    MAX_LOADING_DAYS,
+    MIN_FRACTION,
+    SETTINGS_PATH,
+    SOURCES,
+    check_settings_text,
+    latest_end_date,
+    load_settings,
+    settings_text,
+)
 
 
 def to_date(text: str) -> date:
@@ -16,24 +38,111 @@ def to_date(text: str) -> date:
     return datetime.strptime(text, "%Y%m%d").date()
 
 
+def check_source_fit(uploaded: pd.DataFrame, file_name: str, source: str, fix: str) -> None:
+    """Stop when an uploaded plan file can't be audited on this source: its field locations, or, for DuckDB, event
+    names that differ only in case. fix says what to do about a wrong location."""
+    if file_name == "event_fields.csv":
+        check_locations(uploaded, source, fix)
+    if file_name == "events.csv" and source == "duckdb":
+        check_event_case(uploaded)
+
+
+def holds(path: Path, content: str | bytes) -> bool:
+    """Whether the file already holds this content, so saving it would change nothing. Text is compared as it reads
+    back, so line endings don't count."""
+    try:
+        return (path.read_text(encoding="utf-8") if isinstance(content, str) else path.read_bytes()) == content
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def save_file(path: Path, content: str | bytes) -> None:
     """Save text (with this system's line endings, as before) or an upload's bytes as written.
 
-    A failed save (e.g. the file is open in Excel, which locks it on Windows) is explained in the error.
+    A failed save (e.g. the file is open in Excel, which locks it on Windows, or its folder was deleted) is explained
+    in the error.
     """
     try:
         if isinstance(content, str):
             path.write_text(content, encoding="utf-8")
         else:
             path.write_bytes(content)
+    except FileNotFoundError as error:
+        raise OSError(
+            f"{path.name} couldn't be saved: the folder {path.parent} no longer exists. Restore it, or pick another "
+            "tracking plan folder above and save settings."
+        ) from error
     except OSError as error:
         raise OSError(f"{path.name} couldn't be saved: {error}. Close it in other programs and try again.") from error
 
 
-def forget_results() -> None:
-    """Drop results and drafts made with the old settings or plan, so nothing stale is shown."""
-    for key in ("results", "drafts"):
-        st.session_state.pop(key, None)
+def folder_conflict(folder: Path, file_name: str, uploaded: pd.DataFrame) -> str | None:
+    """Say how an uploaded plan file disagrees with the folder's other plan files, e.g. events.csv without an event
+    event_fields.csv still lists, or return None.
+
+    Such a file is still allowed: replacing a plan one file at a time passes through a mismatch, and refusing it would
+    leave no way through. The audit stops on the mismatch until the other file is replaced too.
+    """
+    plans = {}
+    for name in ("events.csv", "event_fields.csv", "event_dependencies.csv"):
+        if name == file_name:
+            plans[name] = uploaded
+        elif (folder / name).exists():
+            try:
+                plans[name] = read_plan_csv(folder / name, name)
+                PLAN_CHECKS[name](plans[name])
+            except (ValueError, OSError):
+                return None  # That file can't be compared; its own tab shows what is wrong with it.
+    if file_name not in plans or "events.csv" not in plans:
+        return None
+    try:
+        # Only the checks this file is part of, so a mismatch between two other files isn't laid on it.
+        if file_name in ("events.csv", "event_fields.csv") and "event_fields.csv" in plans:
+            check_field_events(plans["event_fields.csv"], plans["events.csv"])
+        if file_name in ("events.csv", "event_dependencies.csv"):
+            check_dependency_events(plans.get("event_dependencies.csv"), plans["events.csv"])
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+def replaced_notice(
+    file_name: str,
+    path: Path,
+    uploaded: pd.DataFrame,
+    source: str,
+    saved_source: str,
+    unchanged: bool,
+    conflict: str | None,
+) -> tuple[str, str]:
+    """Say what replacing a plan file did, as ("success" or "warning", message), dropping the last run if it used it.
+
+    Only the saved source's plan is one the last run used; another source's plan leaves it current.
+    """
+    if unchanged:
+        return "success", f"{file_name} already holds this file's contents, so nothing changed."
+    # Problems the audit would stop on come first, as a warning; the step for another source's folder is no problem,
+    # since that folder isn't audited until it is saved.
+    problems = [f"{conflict} Replace the other file to match before running the audit."] if conflict else []
+    steps = []
+    if path.parent.resolve() != plan_dir().resolve():
+        steps.append(f"Save settings with {SOURCES[source]} to audit with it.")
+    else:
+        last_run.forget()
+        try:
+            if saved_source != source:
+                check_source_fit(uploaded, file_name, saved_source, "")
+        except ValueError:
+            # Both sources use this folder. Refusing the file here would leave no way to switch: saving the new
+            # source needs a plan that suits it. So it is kept, and the step said.
+            problems.append(
+                f"It suits {SOURCES[source]}, but {SOURCES[saved_source]} is the source saved now, which this "
+                f"folder's plan no longer suits. Save settings with {SOURCES[source]} before running the audit."
+            )
+        else:
+            if not problems:
+                steps.append("Run the audit again on the Results page.")
+    return ("warning" if problems else "success"), " ".join([f"{file_name} replaced.", *problems, *steps])
 
 
 st.title("Setup")
@@ -47,18 +156,83 @@ try:
 except ValueError as error:
     st.error(f"{error} Fix it in settings.toml, then reload this page.", icon=":material/error:")
     st.stop()
+except FileNotFoundError as error:
+    st.error(f"{error} Then reload this page.", icon=":material/error:")
+    st.stop()
+except OSError as error:
+    st.error(
+        f"settings.toml couldn't be read: {error}. Close it in other programs, then reload this page.",
+        icon=":material/error:",
+    )
+    st.stop()
 
+st.subheader("Data source")
+# Outside the form, so choosing a source shows its own fields straight away.
+source = st.segmented_control(
+    "Source",
+    list(SOURCES),
+    format_func=SOURCES.get,
+    default=settings["source"],
+    required=True,
+    disabled=DEMO,
+    help="BigQuery reads a GA4 export. DuckDB reads a database file with one table per event.",
+)
 with st.form("settings"):
-    st.subheader("Data source")
-    table = st.text_input(
-        "GA4 export table",
-        value=settings["table"],
-        help="The dataset's daily tables, ending in *, e.g. project.dataset.events_*. The dates pick the days.",
+    # Each source keeps its own settings, so switching back finds them again. The keys give each source its own
+    # boxes, so switching fills in the chosen source's values.
+    table, billing_project, database = settings["table"], settings["billing_project"], settings["database"]
+    if source == "bigquery":
+        table = st.text_input(
+            "GA4 export table",
+            value=table,
+            help="The dataset's daily tables, ending in *, e.g. project.dataset.events_*. The dates pick the days.",
+        )
+        billing_project = st.text_input(
+            "Billing project", value=billing_project, help="The Google Cloud project charged for the queries."
+        )
+    else:
+        database = st.text_input(
+            "DuckDB database file",
+            value=database,
+            help="The .duckdb file to audit: a full path, or one relative to the app folder.",
+        )
+    plan_folder = st.text_input(
+        "Tracking plan folder",
+        value=settings[f"{source}_plan_dir"],
+        # The saved value is part of the key, so the box reloads when settings.toml changes (e.g. in another tab)
+        # instead of keeping an old value that the next save would write back.
+        key=f"plan_dir_{source}_{settings[f'{source}_plan_dir']}",
+        help="The folder holding events.csv, event_fields.csv and the other plan files: "
+        "a full path, or one relative to the app folder.",
     )
-    billing_project = st.text_input(
-        "Billing project", value=settings["billing_project"], help="The Google Cloud project charged for the queries."
+    latest = latest_end_date(settings["loading_days"])
+    saved_dates = (to_date(settings[f"{source}_start_date"]), to_date(settings[f"{source}_end_date"]))
+    # Only the saved source's dates must end before days still loading (see check_dates), so the other source's may
+    # end later. The picker can't show a day past its latest, so they are brought back to it, and saved that way.
+    shown_dates = tuple(min(day, latest) for day in saved_dates)
+    if shown_dates != saved_dates:
+        st.info(
+            f"The {SOURCES[source]} dates saved end on {saved_dates[1]:%b} {saved_dates[1].day}, "
+            f"{saved_dates[1].year}, whose data may still be arriving, so they are moved back to end on the latest "
+            "day that can be picked.",
+            icon=":material/info:",
+        )
+    dates = st.date_input(
+        "Dates to audit",
+        value=shown_dates,
+        key=f"dates_{source}_{settings[f'{source}_start_date']}_{settings[f'{source}_end_date']}_{latest}",
+        # Days whose data may still be arriving can't be picked, or a partly loaded day would look like missing data.
+        max_value=latest,
+        help=f"Up to {latest:%b} {latest.day}, {latest.year}: later days' data may still be arriving.",
     )
-    dates = st.date_input("Dates to audit", value=(to_date(settings["start_date"]), to_date(settings["end_date"])))
+    loading_days = st.number_input(
+        "Days a day's data keeps arriving",
+        min_value=0,
+        max_value=MAX_LOADING_DAYS,
+        value=int(settings["loading_days"]),
+        help="How many days after a day ends its data can still arrive. The dates to audit end before such days, "
+        "and never on today. GA4 can update a day's table for up to 3 days.",
+    )
     min_records = st.number_input(
         "Skip days with fewer records than", min_value=1, value=settings["min_records_per_day"]
     )
@@ -129,67 +303,125 @@ if saved:
         st.stop()
     start, end = dates
     try:
-        if settings["source"] == "bigquery":
+        # Paths are relative to the app folder, as the audit reads them. Only a new source, database or plan folder is
+        # checked, so a database another program has open, or a plan midway through being replaced file by file,
+        # can't block saving another setting. The audit checks them again when it runs.
+        new_source = source != settings["source"]
+        if source == "bigquery":
             check_table(table.strip())
-        save_file(
-            SETTINGS_PATH,
-            settings_text(
-                settings
-                | {
-                    "billing_project": billing_project.strip(),
-                    "table": table.strip(),
-                    "start_date": start.strftime("%Y%m%d"),
-                    "end_date": end.strftime("%Y%m%d"),
-                    "min_records_per_day": int(min_records),
-                    "min_coverage": min_coverage,
-                    "max_drop": max_drop,
-                    "shift_window_days": int(shift_window_days),
-                    "alpha": alpha,
-                    "low_day_ratio": low_day_ratio,
-                    "low_day_min_events": int(low_day_min_events),
-                    "repeated_count_share": repeated_count_share,
-                }
-            ),
+            if not billing_project.strip():
+                raise ValueError("Enter the billing project: the Google Cloud project charged for the queries.")
+        elif new_source or database.strip() != settings["database"]:
+            check_database(APP_FOLDER / database.strip())
+        if new_source or plan_folder.strip() != settings[f"{source}_plan_dir"]:
+            check_plan_folder(APP_FOLDER / plan_folder.strip(), source)
+        new_settings = settings_text(
+            settings
+            | {
+                "source": source,
+                "billing_project": billing_project.strip(),
+                "table": table.strip(),
+                "database": database.strip(),
+                f"{source}_plan_dir": plan_folder.strip(),
+                f"{source}_start_date": start.strftime("%Y%m%d"),
+                f"{source}_end_date": end.strftime("%Y%m%d"),
+                "min_records_per_day": int(min_records),
+                "loading_days": int(loading_days),
+                "min_coverage": min_coverage,
+                "max_drop": max_drop,
+                "shift_window_days": int(shift_window_days),
+                "alpha": alpha,
+                "low_day_ratio": low_day_ratio,
+                "low_day_min_events": int(low_day_min_events),
+                "repeated_count_share": repeated_count_share,
+            }
         )
+        # Checked as every page would read it, e.g. dates that end within the new loading days.
+        check_settings_text(new_settings)
+        # Saving the same settings again changes nothing, so the last run and its paid drafts are kept.
+        changed = not holds(SETTINGS_PATH, new_settings)
+        if changed:
+            save_file(SETTINGS_PATH, new_settings)
     except (ValueError, OSError) as error:
         st.error(str(error), icon=":material/error:")
         st.stop()
-    forget_results()
-    st.success("Settings saved. Run the audit again on the Results page.")
+    if changed:
+        last_run.forget()  # Results and drafts made with the old settings or plan are stale.
+        st.success("Settings saved. Run the audit again on the Results page.")
+    else:
+        kept = " The last run is kept." if "results" in st.session_state else ""
+        st.success(f"No changes to save.{kept}")
 
 
 st.subheader("Tracking plan")
+# The plan of the source picked above, so its files can be replaced before switching source is saved.
+st.caption(f"The {SOURCES[source]} plan, in {plan_dir(source)}.")
 plan_files = {
     "Events": "events.csv",
     "Fields": "event_fields.csv",
     "Dependencies": "event_dependencies.csv",
     "Holidays": "calendar.csv",
 }
-for tab, file_name in zip(st.tabs(list(plan_files)), plan_files.values(), strict=True):
+# Keyed, so the tab picked stays open when the page reruns after a file is replaced.
+tabs = st.tabs(list(plan_files), key="plan_tab", on_change="rerun")
+for tab, file_name in zip(tabs, plan_files.values(), strict=True):
     with tab:
-        path = plan_dir() / file_name
-        upload = None if DEMO else st.file_uploader(f"Replace {file_name}", type="csv", key=f"upload_{file_name}")
+        path = plan_dir(source) / file_name
+        # Each source has its own upload boxes, so a file uploaded for one source's plan never shows under the other's.
+        # A replaced file starts a new box (round), so the used file doesn't stay in it, offering to replace again.
+        box = f"{source}_{file_name}"
+        round_number = st.session_state.get(f"upload_round_{box}", 0)
+        upload = (
+            None if DEMO else st.file_uploader(f"Replace {file_name}", type="csv", key=f"upload_{box}_{round_number}")
+        )
+        # What the last replacement did, kept over the rerun that emptied the box.
+        if notice := st.session_state.pop(f"upload_notice_{box}", None):
+            kind, message = notice
+            if kind == "warning":
+                st.warning(message, icon=":material/warning:")
+            else:
+                st.success(message, icon=":material/check_circle:")
         if upload is not None:
             problem = None
             # The file checks the audit runs when it reads the file, so a file the audit can't use is never saved.
             try:
-                # Read as text, so values like calendar dates are checked as written, not as numbers.
-                uploaded = read_plan_csv(upload, file_name, dtype=str)
+                uploaded = read_plan_csv(upload, file_name)
                 PLAN_CHECKS[file_name](uploaded)
-                if file_name == "event_fields.csv":
-                    check_locations(uploaded, load_settings()["source"])
+                # Checked against the source picked above, even before it is saved, so switching source and
+                # replacing the plan can be done in either order. The run checks it again against the saved source.
+                other = next(SOURCES[key] for key in SOURCES if key != source)
+                check_source_fit(
+                    uploaded,
+                    file_name,
+                    source,
+                    f"Upload a {file_name} made for {SOURCES[source]}, or pick {other} above.",
+                )
             except ValueError as error:
                 problem = str(error)
+            conflict = None if problem else folder_conflict(path.parent, file_name, uploaded)
             if problem:
                 st.error(problem, icon=":material/error:")
-            elif st.button(f"Use the uploaded {file_name}", type="primary", key=f"use_{file_name}"):
+            elif conflict:
+                st.warning(
+                    f"{conflict} This file can still be used, but the audit stops on this until the other file "
+                    "is replaced to match.",
+                    icon=":material/warning:",
+                )
+            if not problem and st.button(
+                f"Use the uploaded {file_name}", type="primary", key=f"use_{box}_{round_number}"
+            ):
+                content = upload.getvalue()
+                unchanged = holds(path, content)
                 try:
-                    save_file(path, upload.getvalue())
+                    if not unchanged:
+                        save_file(path, content)
                 except OSError as error:
                     st.error(str(error), icon=":material/error:")
                 else:
-                    forget_results()
-                    st.success(f"{file_name} replaced. Run the audit again on the Results page.")
+                    notice = replaced_notice(file_name, path, uploaded, source, settings["source"], unchanged, conflict)
+                    st.session_state[f"upload_notice_{box}"] = notice
+                    st.session_state[f"upload_round_{box}"] = round_number + 1
+                    st.rerun()
         if path.exists():
             try:
                 saved_plan = read_plan_csv(path, file_name)
