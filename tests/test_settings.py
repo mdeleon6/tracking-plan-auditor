@@ -222,14 +222,6 @@ def test_loading_days_next_to_last_complete_days_ago_stops_with_a_clear_message(
         settings.checked_settings({"source": "duckdb", "loading_days": 3, "last_complete_days_ago": 4})
 
 
-def test_an_end_date_past_an_older_files_loading_days_names_that_line():
-    with pytest.raises(
-        ValueError,
-        match=r", the last fully listed day \(loading_days in settings.toml\): .* or a smaller loading_days\.$",
-    ):
-        settings.checked_settings({"source": "duckdb", "loading_days": 3, "duckdb_end_date": "29991231"})
-
-
 def test_the_last_complete_day_is_that_many_days_before_today():
     from datetime import date, timedelta
 
@@ -237,14 +229,36 @@ def test_the_last_complete_day_is_that_many_days_before_today():
     assert settings.latest_end_date(365) == date.today() - timedelta(days=365)
 
 
-def test_the_saved_sources_end_date_must_be_before_days_still_loading(tmp_path, monkeypatch):
-    bad = tmp_path / "settings.toml"
+def test_dates_ending_after_the_last_fully_listed_day_still_load(tmp_path, monkeypatch):
+    # Every page, Setup included, reads the settings, so Setup must still open to move the dates back.
+    late = tmp_path / "settings.toml"
     text = settings.SETTINGS_PATH.read_text(encoding="utf-8")
-    bad.write_text(text.replace('bigquery_end_date = "20210131"', 'bigquery_end_date = "29991231"'), encoding="utf-8")
-    monkeypatch.setattr(settings, "SETTINGS_PATH", bad)
+    late.write_text(text.replace('bigquery_end_date = "20210131"', 'bigquery_end_date = "29991231"'), encoding="utf-8")
+    monkeypatch.setattr(settings, "SETTINGS_PATH", late)
 
-    with pytest.raises(ValueError, match=r"^bigquery_end_date in settings.toml is after .*may still be arriving"):
-        settings.load_settings()
+    assert settings.load_settings()["end_date"] == "29991231"
+
+
+def test_saving_dates_that_end_after_the_last_fully_listed_day_stops_with_a_clear_message():
+    text = settings.SETTINGS_PATH.read_text(encoding="utf-8")
+
+    with pytest.raises(
+        ValueError,
+        match=r"^The BigQuery dates to audit end on Dec 31, 2999, after .*, the last fully listed day: later days' data "
+        r"may still be loading, .* In Setup, pick an earlier end date",
+    ):
+        settings.check_settings_text(text.replace('bigquery_end_date = "20210131"', 'bigquery_end_date = "29991231"'))
+
+
+def test_an_older_settings_file_whose_end_date_is_still_loading_opens():
+    # From before the last fully listed day existed, so it gets the default 4 days, which its end date is within.
+    from datetime import date, timedelta
+
+    yesterday = f"{date.today() - timedelta(days=1):%Y%m%d}"
+
+    values = settings.checked_settings({"source": "duckdb", "start_date": "20260101", "end_date": yesterday})
+
+    assert values["duckdb_end_date"] == yesterday
 
 
 def test_the_other_sources_end_date_may_be_within_the_loading_days(tmp_path, monkeypatch):
@@ -255,11 +269,6 @@ def test_the_other_sources_end_date_may_be_within_the_loading_days(tmp_path, mon
     monkeypatch.setattr(settings, "SETTINGS_PATH", other)
 
     assert settings.load_settings()["duckdb_end_date"] == "29991231"
-
-
-def test_an_older_settings_files_end_date_within_the_loading_days_names_its_plain_line():
-    with pytest.raises(ValueError, match=r"^end_date in settings.toml is after"):
-        settings.checked_settings({"source": "duckdb", "start_date": "20260101", "end_date": "29991231"})
 
 
 def test_a_plain_name_is_only_given_to_the_saved_sources_settings():

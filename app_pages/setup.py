@@ -68,10 +68,13 @@ def save_file(path: Path, content: str | bytes) -> None:
         else:
             path.write_bytes(content)
     except FileNotFoundError as error:
-        raise OSError(
-            f"{path.name} couldn't be saved: the folder {path.parent} no longer exists. Restore it, or pick another "
-            "tracking plan folder above and save settings."
-        ) from error
+        # Only a plan file's folder can be swapped for another in Setup; settings.toml lives in the app folder.
+        fix = (
+            "Restore it."
+            if path == SETTINGS_PATH
+            else "Restore it, or pick another tracking plan folder above and save settings."
+        )
+        raise OSError(f"{path.name} couldn't be saved: the folder {path.parent} no longer exists. {fix}") from error
     except OSError as error:
         raise OSError(f"{path.name} couldn't be saved: {error}. Close it in other programs and try again.") from error
 
@@ -224,16 +227,26 @@ with st.form("settings"):
     # Only the saved source's dates must end by the last fully listed day (see check_dates), so the other source's may
     # end later. The picker can't show a day past it, so they are brought back to it, and saved that way.
     shown_dates = tuple(min(day, latest) for day in saved_dates)
-    if shown_dates != saved_dates:
+    if saved_dates[0] > latest:
+        st.info(
+            f"The {SOURCES[source]} dates saved start on {saved_dates[0]:%b} {saved_dates[0].day}, "
+            f"{saved_dates[0].year}, after the last fully listed day, so both are moved back to one day on or "
+            "before it. Pick an earlier start date.",
+            icon=":material/info:",
+        )
+    elif shown_dates != saved_dates:
         st.info(
             f"The {SOURCES[source]} dates saved end on {saved_dates[1]:%b} {saved_dates[1].day}, "
-            f"{saved_dates[1].year}, after the last fully listed day, so they are moved back to end on it.",
+            f"{saved_dates[1].year}, after the last fully listed day, so they are moved back to end by it.",
             icon=":material/info:",
         )
     dates = st.date_input(
         "Dates to audit",
         value=shown_dates,
-        key=f"dates_{source}_{settings[f'{source}_start_date']}_{settings[f'{source}_end_date']}_{latest}",
+        # The saved dates are part of the key, so the box reloads when settings.toml changes. The latest day isn't:
+        # changing the last fully listed day (or midnight passing) keeps a pick still within it, and Streamlit puts
+        # one past it back to the value above.
+        key=f"dates_{source}_{settings[f'{source}_start_date']}_{settings[f'{source}_end_date']}",
         # Days whose data may still be loading can't be picked, or a partly loaded day would look like missing data.
         max_value=latest,
         help=f"Up to {latest:%b} {latest.day}, {latest.year}, the last fully listed day: later days' data may still "
@@ -351,8 +364,13 @@ if saved:
         st.error(str(error), icon=":material/error:")
         st.stop()
     if changed:
-        last_run.forget()  # Results and drafts made with the old settings or plan are stale.
-        st.success("Settings saved. Run the audit again on the Results page.")
+        # Only a change to what the run read (its data, plan folder, dates or thresholds) makes it stale; others, like
+        # the billing project or the last fully listed day, keep it and its paid drafts.
+        last_run.restore()
+        if "results" in st.session_state:
+            st.success("Settings saved. The last run still matches them, so it and its drafts are kept.")
+        else:
+            st.success("Settings saved. Run the audit again on the Results page.")
     else:
         kept = " The last run is kept." if "results" in st.session_state else ""
         st.success(f"No changes to save.{kept}")

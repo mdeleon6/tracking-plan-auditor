@@ -47,7 +47,7 @@ from plan import (
     load_holidays,
 )
 from run_duck import run_all_checks_duckdb
-from settings import load_settings
+from settings import check_last_complete_day, load_settings
 
 QUERIES = Path(__file__).parent / "queries" / "checks"
 SNAPSHOT = Path(__file__).parent / "demo" / "results.pkl"
@@ -195,6 +195,8 @@ def run_item_count_check(settings: dict) -> tuple[pd.DataFrame, set[str]]:
 def run_all_checks() -> dict:
     """Run every check on the source set in settings.toml and return the results together."""
     settings = load_settings()
+    # Before anything is read, so dates ending on days still loading cost no queries.
+    check_last_complete_day(settings)
     if settings["source"] == "duckdb":
         return run_all_checks_duckdb()
     # Read and check every plan file before the first query, so a plan mistake costs no BigQuery scans.

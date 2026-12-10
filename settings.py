@@ -181,12 +181,12 @@ def check_text(values: dict, written: set[str]) -> None:
 
 
 def check_dates(values: dict, written: set[str]) -> None:
-    """Stop with a clear message unless each source's dates are real days written as "YYYYMMDD" and start before end,
-    and the saved source's end before the days whose data may still be loading (see latest_end_date).
+    """Stop with a clear message unless each source's dates are real days written as "YYYYMMDD", start before end.
 
-    Only the saved source's dates are audited, so only they must have finished loading: the other source's are
-    brought within the limit in Setup when it is picked. written is the settings in the file, so a date an older file
-    wrote as plain start_date or end_date is named that way, as a line the file has.
+    Whether they end by the last fully listed day is checked when saving and running (see check_last_complete_day),
+    not here: every page, Setup included, reads the settings, and an end date that only time or an older file put
+    past it must not keep Setup from opening to change it. written is the settings in the file, so a date an older
+    file wrote as plain start_date or end_date is named that way, as a line the file has.
     """
 
     def line(key: str) -> str:
@@ -207,15 +207,22 @@ def check_dates(values: dict, written: set[str]) -> None:
                 ) from None
         if values[start_key] > values[end_key]:
             raise ValueError(f"{line(start_key)} in settings.toml is after {line(end_key)}.")
-    # A day that is still loading has only part of its data, so the audit would report false gaps on it.
-    end_key = f"{values['source']}_end_date"
+
+
+def check_last_complete_day(values: dict) -> None:
+    """Stop with a clear message when the saved source's dates end after the last fully listed day.
+
+    A day that is still loading has only part of its data, so the audit would report false gaps on it. Run before an
+    audit and before Setup saves; the other source's dates aren't audited, so they may end later.
+    """
     latest = latest_end_date(values["last_complete_days_ago"])
-    if values[end_key] > f"{latest:%Y%m%d}":
-        days_ago = "loading_days" if "loading_days" in written else "last_complete_days_ago"
+    if values["end_date"] > f"{latest:%Y%m%d}":
+        end = datetime.strptime(values["end_date"], "%Y%m%d")
         raise ValueError(
-            f"{line(end_key)} in settings.toml is after {latest:%b} {latest.day}, {latest.year}, the last fully listed "
-            f"day ({days_ago} in settings.toml): later days' data may still be arriving. Set an earlier end date, "
-            f"or a smaller {days_ago}."
+            f"The {SOURCES[values['source']]} dates to audit end on {end:%b} {end.day}, {end.year}, after "
+            f"{latest:%b} {latest.day}, {latest.year}, the last fully listed day: later days' data may still be "
+            "loading, and would look like missing data. In Setup, pick an earlier end date, or fewer days before "
+            "today for the last fully listed day."
         )
 
 
@@ -280,9 +287,9 @@ def with_days_ago(written: dict) -> dict:
 
 
 def check_settings_text(text: str) -> None:
-    """Stop with the message load_settings would give if this text were saved as settings.toml, so Setup never saves
-    settings that every page would then refuse."""
-    checked_settings(tomllib.loads(text))
+    """Stop with the message load_settings would give if this text were saved as settings.toml, or the audit would give
+    for its dates (see check_last_complete_day), so Setup never saves settings that would then be refused."""
+    check_last_complete_day(checked_settings(tomllib.loads(text)))
 
 
 def checked_settings(written: dict) -> dict:

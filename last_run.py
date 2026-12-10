@@ -8,6 +8,7 @@ changed outside the app.
 
 import contextlib
 import hashlib
+import json
 import os
 import pickle
 import threading
@@ -55,9 +56,21 @@ else:
         fcntl.flock(f, fcntl.LOCK_UN)
 
 
+def used_settings(saved: dict) -> dict:
+    """Return the settings a run's results depend on: the source, its data, plan folder and dates, and the thresholds.
+
+    The other source's settings, the billing project and the last fully listed day don't change the results, so
+    changing them (or a comment in settings.toml) keeps the run and its drafts.
+    """
+    data = "table" if saved["source"] == "bigquery" else "database"
+    keys = ("source", data, "plan_dir", "start_date", "end_date", "min_records_per_day", *settings.THRESHOLD_SETTINGS)
+    return {key: saved[key] for key in keys}
+
+
 def inputs_fingerprint() -> str | None:
-    """Hash settings.toml, the four plan files and, for DuckDB, the size and the time it last changed of the database
-    file and its .wal file, or None when they can't be read (the run would fail too).
+    """Hash the settings the run depends on (see used_settings), the four plan files and, for DuckDB, the size and the
+    time it last changed of the database file and its .wal file, or None when they can't be read (the run would fail
+    too).
 
     Only the plan files the audit reads count, so other files in the folder (notes, or the ~$ lock file Excel leaves
     while a plan file is open) can't drop the run or keep it from being saved. A plan file that isn't there counts as
@@ -67,13 +80,13 @@ def inputs_fingerprint() -> str | None:
     """
     digest = hashlib.sha256()
     try:
-        digest.update(settings.SETTINGS_PATH.read_bytes() + b"\0")
+        saved = settings.load_settings()
+        digest.update(json.dumps(used_settings(saved), sort_keys=True).encode() + b"\0")
         folder = plan.plan_dir()
         for file_name in plan.PLAN_CHECKS:
             path = folder / file_name
             content = path.read_bytes() if path.exists() else b"missing"
             digest.update(file_name.encode() + b"\0" + content + b"\0")
-        saved = settings.load_settings()
         if saved["source"] == "duckdb":
             database = settings.APP_FOLDER / saved["database"]
             stat = database.stat()  # A missing database fails here, as the run would.

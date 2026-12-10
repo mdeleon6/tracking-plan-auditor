@@ -474,3 +474,52 @@ def test_changes_duckdb_keeps_in_its_wal_file_make_the_run_stale(tmp_path, monke
 
     assert before is not None
     assert last_run.inputs_fingerprint() != before
+
+
+def fingerprint_after(tmp_path, monkeypatch, pattern: str, replacement: str) -> tuple[str, str]:
+    """The fingerprint of a copy of settings.toml, before and after one change to its text."""
+    import re
+
+    import settings
+
+    copy = tmp_path / "settings.toml"
+    text = settings.SETTINGS_PATH.read_text(encoding="utf-8")
+    copy.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(settings, "SETTINGS_PATH", copy)
+    before = last_run.inputs_fingerprint()
+    changed = re.sub(pattern, replacement, text, count=1, flags=re.MULTILINE)
+    assert changed != text
+    copy.write_text(changed, encoding="utf-8")
+    return before, last_run.inputs_fingerprint()
+
+
+@pytest.mark.parametrize(
+    ("pattern", "replacement"),
+    [
+        (r"^billing_project = .*$", 'billing_project = "another-project"'),
+        (r"^last_complete_days_ago = .*$", "last_complete_days_ago = 9"),
+        (r"^duckdb_start_date = .*$", 'duckdb_start_date = "20260102"'),  # The other source's.
+        (r"^# Days with fewer records", "# Days with fewer rows"),  # A comment.
+    ],
+)
+def test_settings_the_run_doesnt_use_keep_its_fingerprint(tmp_path, monkeypatch, pattern, replacement):
+    before, after = fingerprint_after(tmp_path, monkeypatch, pattern, replacement)
+
+    assert before is not None
+    assert after == before
+
+
+@pytest.mark.parametrize(
+    ("pattern", "replacement"),
+    [
+        (r"^table = .*$", 'table = "project.dataset.events_*"'),
+        (r"^bigquery_end_date = .*$", 'bigquery_end_date = "20210130"'),
+        (r"^min_coverage = .*$", "min_coverage = 0.9"),
+        (r"^min_records_per_day = .*$", "min_records_per_day = 2"),
+        (r'^source = "bigquery"$', 'source = "duckdb"'),
+    ],
+)
+def test_settings_the_run_uses_change_its_fingerprint(tmp_path, monkeypatch, pattern, replacement):
+    before, after = fingerprint_after(tmp_path, monkeypatch, pattern, replacement)
+
+    assert after != before

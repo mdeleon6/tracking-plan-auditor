@@ -255,7 +255,7 @@ def test_an_earlier_last_complete_day_moves_saved_dates_back_and_saves_them_that
 
     latest = date.today() - timedelta(days=8)
     assert page.date_input[0].value == (date(2020, 11, 1), latest)
-    assert "after the last fully listed day, so they are moved back to end on it." in page.info[0].value
+    assert "after the last fully listed day, so they are moved back to end by it." in page.info[0].value
 
     page = save_settings(page)
 
@@ -291,7 +291,10 @@ def test_setup_moves_the_other_sources_late_dates_back_to_the_latest_day_and_say
     latest = date.today() - timedelta(days=4)
     assert not page.exception
     assert page.date_input[0].value == (latest, latest)
-    assert "The DuckDB dates saved end on Dec 31, 2999" in page.info[0].value
+    assert page.info[0].value == (
+        "The DuckDB dates saved start on Jan 1, 2999, after the last fully listed day, so both are moved back to one "
+        "day on or before it. Pick an earlier start date."
+    )
 
     page = save_settings(page)
 
@@ -876,3 +879,65 @@ def test_an_upload_isnt_warned_about_a_mismatch_between_two_other_files(tmp_path
 
     assert not page.exception
     assert not page.warning
+
+
+def setup_page_with_a_matching_run(tmp_path, monkeypatch) -> tuple[AppTest, Path]:
+    """Setup on a settings copy, in a session holding a run made with those settings."""
+    import last_run
+
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    page.session_state["results"] = pickle.loads(SNAPSHOT.read_bytes())
+    page.session_state["inputs"] = last_run.inputs_fingerprint()
+    return page.run(), copy
+
+
+def test_saving_a_setting_the_run_doesnt_use_keeps_the_run(tmp_path, monkeypatch):
+    page, _ = setup_page_with_a_matching_run(tmp_path, monkeypatch)
+    days_ago_box(page).set_value(5)
+
+    page = save_settings(page)
+
+    assert not page.error
+    assert page.success[0].value == "Settings saved. The last run still matches them, so it and its drafts are kept."
+    assert "results" in page.session_state
+    assert settings.load_settings()["last_complete_days_ago"] == 5
+
+
+def test_saving_a_threshold_drops_the_run_made_with_the_old_one(tmp_path, monkeypatch):
+    page, _ = setup_page_with_a_matching_run(tmp_path, monkeypatch)
+    next(box for box in page.number_input if box.label == "Required field coverage").set_value(0.9)
+
+    page = save_settings(page)
+
+    assert page.success[0].value == "Settings saved. Run the audit again on the Results page."
+    assert "results" not in page.session_state
+
+
+def test_changing_the_last_fully_listed_day_keeps_the_date_box_and_any_pick_in_it(tmp_path, monkeypatch):
+    # A pick in the form isn't sent until Save, so the browser keeps it as long as the box stays the same widget.
+    # Changing the last fully listed day (or midnight passing) changes only the latest day it offers, not the box.
+    page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    before = page.date_input[0].id
+
+    page = days_ago_box(page).set_value(10).run()
+
+    assert page.date_input[0].id == before
+
+
+def test_setup_opens_when_the_saved_dates_end_after_the_last_fully_listed_day(tmp_path, monkeypatch):
+    # As an older settings file can, whose end date was allowed before the last fully listed day existed.
+    from datetime import date, timedelta
+
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    yesterday = date.today() - timedelta(days=1)
+    text = copy.read_text(encoding="utf-8")
+    copy.write_text(
+        text.replace('bigquery_end_date = "20210131"', f'bigquery_end_date = "{yesterday:%Y%m%d}"'), encoding="utf-8"
+    )
+
+    page = page.run()
+
+    assert not page.exception
+    assert not page.error
+    assert page.date_input[0].value == (date(2020, 11, 1), date.today() - timedelta(days=4))
+    assert "so they are moved back to end by it." in page.info[0].value

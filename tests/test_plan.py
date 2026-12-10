@@ -256,7 +256,11 @@ def test_a_plan_mistake_stops_the_audit_before_any_query(plan_folder, monkeypatc
         raise AssertionError("BigQuery was queried before the plan was checked")
 
     monkeypatch.setattr(run_checks, "run_query", no_queries)
-    monkeypatch.setattr(run_checks, "load_settings", lambda: DEFAULTS | {"source": "bigquery"})
+    monkeypatch.setattr(
+        run_checks,
+        "load_settings",
+        lambda: DEFAULTS | {"source": "bigquery", "start_date": "20201101", "end_date": "20210131"},
+    )
 
     with pytest.raises(ValueError, match="status column has Active"):
         run_checks.run_all_checks()
@@ -599,3 +603,20 @@ def test_event_names_made_of_digits_are_read_as_names():
     assert list(events["event_name"]) == ["404", "500"]
     plan.check_events_plan(events)
     plan.check_event_case(events)  # Raised AttributeError when the names were read as numbers.
+
+
+@pytest.mark.parametrize("source", ["bigquery", "duckdb"])
+def test_dates_ending_after_the_last_fully_listed_day_stop_the_audit_before_any_query(monkeypatch, source):
+    def no_queries(*args):
+        raise AssertionError("data was read before the dates were checked")
+
+    monkeypatch.setattr(run_checks, "run_query", no_queries)
+    monkeypatch.setattr(run_checks, "run_all_checks_duckdb", no_queries)
+    monkeypatch.setattr(
+        run_checks,
+        "load_settings",
+        lambda: DEFAULTS | {"source": source, "start_date": "20201101", "end_date": "29991231"},
+    )
+
+    with pytest.raises(ValueError, match=r"end on Dec 31, 2999, after .*, the last fully listed day"):
+        run_checks.run_all_checks()
