@@ -615,6 +615,20 @@ def test_a_failed_run_drops_a_last_run_made_with_other_settings_or_plan_files(mo
     assert last_run.LAST_RUN.read_bytes() == b"the saved run"
 
 
+def test_a_failed_run_drops_a_last_run_it_cant_compare_with_unreadable_settings(monkeypatch):
+    import last_run
+
+    # Neither the session's run nor the settings now can be fingerprinted, so None would equal None.
+    page = results_page_with_a_run_that_will_fail(monkeypatch, None)
+    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda: None)
+
+    page = next(button for button in page.button if button.label == "Run audit").click().run()
+
+    assert not page.exception
+    assert page.error[0].value == "BigQuery could not run the query: Service unavailable."
+    assert "results" not in page.session_state
+
+
 def test_setup_fills_in_the_chosen_sources_plan_folder_and_dates(tmp_path, monkeypatch):
     from datetime import date
 
@@ -956,6 +970,40 @@ def test_saving_a_threshold_drops_the_run_made_with_the_old_one(tmp_path, monkey
 
     assert page.success[0].value == "Settings saved. Run the audit again on the Results page."
     assert "results" not in page.session_state
+
+
+def keep_a_run_with_a_draft(results: dict) -> None:
+    """Run in a session: keep a run made with the current settings, and a paid draft, as the Tickets page does."""
+    import streamlit as st
+
+    import last_run
+
+    last_run.remember(results, last_run.inputs_fingerprint())
+    st.session_state["drafts"]["events_1"] = "A paid draft"
+    last_run.save()
+
+
+def test_changing_a_setting_and_back_brings_the_saved_run_and_its_drafts_back(tmp_path, monkeypatch):
+    import last_run
+
+    page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    assert (
+        not AppTest.from_function(keep_a_run_with_a_draft, args=(pickle.loads(SNAPSHOT.read_bytes()),)).run().exception
+    )
+    coverage = settings.load_settings()["min_coverage"]
+
+    next(box for box in page.number_input if box.label == "Required field coverage").set_value(0.9)
+    page = save_settings(page)
+
+    assert "results" not in page.session_state
+    assert last_run.LAST_RUN.exists()
+
+    page = page.run()  # The box is a new widget once its saved value changes.
+    next(box for box in page.number_input if box.label == "Required field coverage").set_value(coverage)
+    page = save_settings(page)
+
+    assert page.success[0].value == "Settings saved. The last run still matches them, so it and its drafts are kept."
+    assert page.session_state["drafts"] == {"events_1": "A paid draft"}
 
 
 def test_changing_the_last_fully_listed_day_keeps_the_date_box_and_any_pick_in_it(tmp_path, monkeypatch):

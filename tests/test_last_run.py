@@ -51,18 +51,23 @@ def test_the_last_run_and_its_drafts_come_back_in_a_new_session(plan_copy):
     assert last_run.LAST_RUN.exists()
 
 
-def test_a_run_made_with_other_plan_files_is_dropped(plan_copy):
+def test_a_run_made_with_other_plan_files_is_not_shown_but_comes_back_when_they_do(plan_copy):
     assert (
         not AppTest.from_function(save_a_run_with_a_draft, args=(pickle.loads(SNAPSHOT.read_bytes()),)).run().exception
     )
     events = plan_copy / "events.csv"
-    events.write_text(events.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    original = events.read_bytes()
+    events.write_bytes(original + b"\n")
 
     page = new_session()
 
     assert not page.exception
     assert "results" not in page.session_state
-    assert not last_run.LAST_RUN.exists()
+    assert last_run.LAST_RUN.exists()
+
+    events.write_bytes(original)
+
+    assert new_session().session_state["drafts"] == {"events_1": "A drafted ticket"}
 
 
 def test_an_excel_lock_file_does_not_drop_the_run(plan_copy):
@@ -387,12 +392,8 @@ def test_a_run_that_cant_be_fingerprinted_is_dropped_once_the_inputs_can_be_read
     assert "results" not in page.session_state
 
 
-def test_a_stale_saved_run_is_only_deleted_under_the_lock(plan_copy, monkeypatch):
-    assert (
-        not AppTest.from_function(save_a_run_with_a_draft, args=(pickle.loads(SNAPSHOT.read_bytes()),)).run().exception
-    )
-    events = plan_copy / "events.csv"
-    events.write_text(events.read_text(encoding="utf-8") + "\n", encoding="utf-8")  # The saved run is now stale.
+def test_an_unreadable_saved_run_is_only_deleted_under_the_lock(plan_copy, monkeypatch):
+    last_run.LAST_RUN.write_bytes(b"cut short")
     monkeypatch.setattr(last_run, "LOCK_WAIT_SECONDS", 0.2)
 
     with last_run.save_lock():  # Another tab is saving.

@@ -47,7 +47,7 @@ from plan import (
     load_holidays,
 )
 from run_duck import run_all_checks_duckdb
-from settings import check_last_complete_day, load_settings
+from settings import check_last_complete_day, load_settings, use_settings
 
 QUERIES = Path(__file__).parent / "queries" / "checks"
 SNAPSHOT = Path(__file__).parent / "demo" / "results.pkl"
@@ -70,16 +70,18 @@ def ga4_schema(settings: dict) -> dict[str, set[str]]:
     """
     columns = run_query(ga4_schema_sql(settings["table"], settings["start_date"], settings["end_date"]))
     if not columns["in_range"].any():
-        # One more metadata query, only when there is nothing to audit, to say which dates the export covers.
-        days = run_query(ga4_table_dates_sql(settings["table"]))
+        start, end = settings["start_date"], settings["end_date"]
+        no_tables = f"No tables match {settings['table']} between {format_date(start)} and {format_date(end)}."
+        # One more metadata query, only when there is nothing to audit, to say which dates the export covers. If it
+        # fails, the dates are still the problem: its error would send the user to check their login instead.
+        try:
+            days = run_query(ga4_table_dates_sql(settings["table"]))
+        except ValueError:
+            raise ValueError(f"{no_tables} Check the table and the dates in Setup.") from None
         first, last = (days["first_day"].iloc[0], days["last_day"].iloc[0]) if not days.empty else (None, None)
         if pd.isna(first):
             raise ValueError(f"No daily tables match {settings['table']}. Check the table in Setup.")
-        start, end = settings["start_date"], settings["end_date"]
-        raise ValueError(
-            f"No tables match {settings['table']} between {format_date(start)} and {format_date(end)}. "
-            + covered_dates_hint(start, end, first, last, "Its daily tables run")
-        )
+        raise ValueError(f"{no_tables} {covered_dates_hint(start, end, first, last, 'Its daily tables run')}")
     schema: dict[str, set[str]] = {}
     for path, data_type in zip(columns["field_path"], columns["data_type"], strict=True):
         schema.setdefault(path.lower(), set()).add(data_type)
@@ -193,8 +195,17 @@ def run_item_count_check(settings: dict) -> tuple[pd.DataFrame, set[str]]:
 
 
 def run_all_checks() -> dict:
-    """Run every check on the source set in settings.toml and return the results together."""
+    """Run every check on the source set in settings.toml and return the results together.
+
+    The settings are read once: every later read during the run gets the same ones, even if Setup saves meanwhile.
+    """
     settings = load_settings()
+    with use_settings(settings):
+        return audit(settings)
+
+
+def audit(settings: dict) -> dict:
+    """Run every check with these settings (see run_all_checks)."""
     # Before anything is read, so dates ending on days still loading cost no queries.
     check_last_complete_day(settings)
     if settings["source"] == "duckdb":

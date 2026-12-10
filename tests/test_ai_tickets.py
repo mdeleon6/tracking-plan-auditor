@@ -39,6 +39,16 @@ def test_unsupported_dates_catch_days_worked_out_from_a_given_date():
     assert find_unsupported_dates(ticket, problem) == {"Dec 8, 2020", "Nov 23, 2020", "Nov 24", "May 2"}
 
 
+def test_unsupported_dates_read_dates_written_day_first_or_in_numbers():
+    problem = "Dates with no data:\n- Nov 1, 2020 to Nov 5, 2020\nDays: 3 of 92."
+
+    ticket = "1 Nov 2020, 5th of November, 2020-11-01, 11/05/2020 and 01/11/2020 are fine."
+    assert find_unsupported_dates(ticket, problem) == set()
+
+    ticket = "From 3 Nov 2020, 2nd of December, 2020-11-03, 11/03/2020 and 3 Mayhem."
+    assert find_unsupported_dates(ticket, problem) == {"Nov 3, 2020", "Dec 2", "11/03/2020"}
+
+
 def test_unsupported_dates_check_the_year_when_the_ticket_gives_one():
     problem = "Flagged days:\n- Jan 2, 2021"
 
@@ -56,8 +66,12 @@ def replying_client(replies: list[str], sent: list) -> SimpleNamespace:
 
     def create(**kwargs):
         sent.append([dict(message) for message in kwargs["messages"]])
-        text = SimpleNamespace(type="text", text=next(replies))
-        return SimpleNamespace(stop_reason="end_turn", content=[text])
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        if reply is None:
+            return SimpleNamespace(stop_reason="max_tokens", content=[SimpleNamespace(type="text", text="# Half")])
+        return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text=reply)])
 
     return SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
 
@@ -96,6 +110,20 @@ def test_a_draft_still_flagged_after_the_last_revision_is_returned_with_its_flag
 
     assert ai_tickets.draft_ticket(PROBLEM) == drafts[-1]
     assert len(sent) == ai_tickets.MAX_REVISIONS + 1
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [None, ai_tickets.anthropic.AnthropicError("network down")],
+    ids=["cut off", "connection error"],
+)
+def test_a_failed_correction_keeps_the_draft_already_paid_for(monkeypatch, failure):
+    flagged = "# purchase has no data\n**Severity:** High\nData starts on Nov 23, 2020."
+    sent = []
+    monkeypatch.setattr(ai_tickets.anthropic, "Anthropic", lambda: replying_client([flagged, failure], sent))
+
+    assert ai_tickets.draft_ticket(PROBLEM) == flagged
+    assert len(sent) == 2
 
 
 def test_a_cut_off_ticket_is_not_returned(monkeypatch):

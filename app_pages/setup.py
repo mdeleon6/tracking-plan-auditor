@@ -131,7 +131,8 @@ def replaced_notice(
     if path.parent.resolve() != plan_dir().resolve():
         steps.append(f"Save settings with {SOURCES[source]} to audit with it.")
     else:
-        last_run.forget()
+        # The session's run was made with the old file. The saved one stays on disk and comes back if the file does.
+        last_run.drop_from_session()
         try:
             if saved_source != source:
                 check_source_fit(uploaded, file_name, saved_source, "")
@@ -196,8 +197,9 @@ days_ago = st.number_input(
 latest = latest_end_date(int(days_ago))
 st.caption(f"Last fully listed day: {latest:%b} {latest.day}, {latest.year}")
 with st.form("settings"):
-    # Each source keeps its own settings, so switching back finds them again. The keys give each source its own
-    # boxes, so switching fills in the chosen source's values.
+    # Each source keeps its own saved settings, so switching the source fills in that source's saved values. Only the
+    # chosen source's boxes are shown, and a form sends nothing until Save, so a value typed but not saved is lost when
+    # the source changes.
     table, billing_project, database = settings["table"], settings["billing_project"], settings["database"]
     if source == "bigquery":
         table = st.text_input(

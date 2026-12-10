@@ -55,7 +55,9 @@ if st.button("Run audit", type="primary", icon=":material/play_arrow:"):
     except (ValueError, OSError) as error:
         # The last run that worked, and its paid drafts, are kept when it was made with the same settings, plan files
         # and data: a failed run (e.g. a network error) changes nothing. Otherwise the run no longer matches them.
-        if st.session_state.get("inputs") != inputs:
+        # When they can't be read (inputs is None), nothing shows the run still matches, so it is dropped too; a saved
+        # copy stays on disk and comes back once they can be read and match.
+        if inputs is None or st.session_state.get("inputs") != inputs:
             last_run.drop_from_session()
         kept = " The results below are from the last run that worked." if "results" in st.session_state else ""
         st.error(f"{error}{kept}", icon=":material/error:")

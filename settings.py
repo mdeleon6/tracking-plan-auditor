@@ -1,6 +1,9 @@
 """Read and write settings.toml, which says where the auditor reads data from. No BigQuery here, so any module can use it."""
 
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -256,8 +259,32 @@ def with_source_settings(values: dict) -> dict:
     return values
 
 
+# The settings a running audit was started with, while it runs (see use_settings). A ContextVar, so each browser
+# tab's run, in its own thread, has its own.
+RUNNING_SETTINGS: ContextVar[dict | None] = ContextVar("run_settings", default=None)
+
+
+@contextmanager
+def use_settings(values: dict) -> Iterator[None]:
+    """Make load_settings return these settings until the block ends, instead of reading settings.toml again.
+
+    A run reads the settings in many places (each query's billing project, table and dates, the plan folder, the
+    database), so a save from another tab while it runs could otherwise change it partway through.
+    """
+    token = RUNNING_SETTINGS.set(values)
+    try:
+        yield
+    finally:
+        RUNNING_SETTINGS.reset(token)
+
+
 def load_settings() -> dict:
-    """Read the settings, filling in defaults for any setting the file lacks, and check them."""
+    """Read the settings, filling in defaults for any setting the file lacks, and check them.
+
+    While an audit runs, returns the settings it started with (see use_settings).
+    """
+    if (running := RUNNING_SETTINGS.get()) is not None:
+        return dict(running)
     try:
         with open(SETTINGS_PATH, "rb") as f:
             written = tomllib.load(f)

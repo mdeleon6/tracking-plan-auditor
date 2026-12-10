@@ -291,6 +291,30 @@ def test_a_column_the_export_lacks_stops_the_audit_after_only_the_schema_query(p
     assert len(queries) == 1
 
 
+def test_settings_saved_during_a_run_dont_change_it(tmp_path, monkeypatch):
+    import bq
+    import settings
+
+    copy = tmp_path / "settings.toml"
+    copy.write_text(settings.SETTINGS_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setattr(settings, "SETTINGS_PATH", copy)
+    started = settings.load_settings()
+
+    def audit(values: dict) -> dict:
+        """Save other settings partway through, as another tab's Setup could, then read them as later queries do."""
+        changed = values | {"billing_project": "another-project", "table": "other.dataset.events_*"}
+        copy.write_text(settings.settings_text(changed), encoding="utf-8")
+        return {"read": settings.load_settings(), "query": bq.fill_settings("SELECT 1 FROM `{table}`")}
+
+    monkeypatch.setattr(run_checks, "audit", audit)
+
+    seen = run_checks.run_all_checks()
+
+    assert seen["read"] == started
+    assert seen["query"] == f"SELECT 1 FROM `{started['table']}`"
+    assert settings.load_settings()["billing_project"] == "another-project"  # Read from the file again after the run.
+
+
 def test_no_export_tables_in_the_date_range_stops_with_a_clear_message(monkeypatch):
     # No tables at all, or only the newest table, outside the dates: either way there is nothing to audit.
     nothing = pd.DataFrame(columns=["field_path", "data_type", "in_range"])
@@ -310,6 +334,24 @@ def test_no_export_tables_in_the_date_range_stops_with_a_clear_message(monkeypat
             "No tables match project.dataset.events_* between Nov 1, 2020 and Jan 31, 2021. "
             "Its daily tables run from Feb 1, 2021 to Apr 30, 2021: set the dates in Setup within that."
         )
+
+
+def test_no_export_tables_in_the_date_range_still_says_so_when_the_export_dates_cant_be_read(monkeypatch):
+    nothing = pd.DataFrame(columns=["field_path", "data_type", "in_range"])
+
+    def metadata(sql):
+        if "first_day" in sql:
+            raise ValueError("BigQuery could not run the query: quota exceeded.")
+        return nothing
+
+    monkeypatch.setattr(run_checks, "run_query", metadata)
+
+    with pytest.raises(ValueError) as caught:
+        run_checks.ga4_schema(GA4_SETTINGS)
+    assert str(caught.value) == (
+        "No tables match project.dataset.events_* between Nov 1, 2020 and Jan 31, 2021. "
+        "Check the table and the dates in Setup."
+    )
 
 
 def test_an_export_with_no_daily_tables_says_to_check_the_table(monkeypatch):

@@ -116,7 +116,7 @@ def read_saved_unlocked() -> dict | None:
     """read_saved, for a caller already holding the save lock (it can't be taken twice).
 
     Every read, write and delete of the file holds the lock, so none can overlap: on Windows a file another handle has
-    open can't be replaced, and a run read as stale could otherwise be replaced by a new one before it is deleted.
+    open can't be replaced, and a file read as unreadable could otherwise be replaced by a new run before it is deleted.
     """
     try:
         with open(LAST_RUN, "rb") as f:
@@ -244,25 +244,14 @@ def drop_from_session() -> None:
         st.session_state.pop(key, None)
 
 
-def forget() -> None:
-    """Drop the run and drafts from the session and the disk.
-
-    Called when Setup changes the settings or the saved source's plan, and when the file's contents can't be read. A
-    failed run, or a file that is only locked for a moment, keeps the last run.
-    If the file can't be deleted (e.g. locked), it is left: it is unreadable, or its fingerprint no longer matches the
-    settings, plan files and database, so it is never shown.
-    """
-    drop_from_session()
-    with contextlib.suppress(OSError), save_lock():
-        LAST_RUN.unlink(missing_ok=True)
-
-
 def restore() -> None:
     """Keep the session's run in step with the settings, plan files and database, before any page shows it.
 
     Runs on every page load. A session's run made with other inputs (changed outside the app, e.g. before a run that
     then failed) is dropped from the session. A session without a run then loads the saved one, unless it was made
-    with other inputs or can't be read. While the inputs can't be read (the run would fail too), nothing changes.
+    with other inputs or can't be read. One made with other inputs stays on disk, so changing them back (e.g.
+    switching the source and back) brings it and its paid drafts back; the next run replaces it. An unreadable file
+    is deleted. While the inputs can't be read (the run would fail too), nothing changes.
     A session's run with no fingerprint (its inputs couldn't be read when it ran) can't be checked, and isn't saved,
     so it is dropped as soon as the inputs can be read again.
     """
@@ -277,18 +266,16 @@ def restore() -> None:
     if not LAST_RUN.exists():
         return
     try:
-        # Read, checked and, if stale or broken, deleted under the lock, so another tab's new run saved meanwhile
-        # can't be the one deleted.
+        # Read, checked and, if broken, deleted under the lock, so another tab's new run saved meanwhile can't be the
+        # one deleted.
         with save_lock():
             saved = read_saved_unlocked()
-            if saved is not None:
-                inputs = inputs_fingerprint()
-                if inputs is None:
-                    return  # The settings can't be read right now; the Setup and Results pages explain why.
-                if saved["inputs"] == inputs:
-                    st.session_state.update(saved)
-                    return
-            LAST_RUN.unlink(missing_ok=True)
+            if saved is None:
+                LAST_RUN.unlink(missing_ok=True)
+                return
+            inputs = inputs_fingerprint()
+            if inputs is not None and saved["inputs"] == inputs:
+                st.session_state.update(saved)
     except OSError:
         return  # The lock or the file is busy for a moment: the next page load tries again.
 

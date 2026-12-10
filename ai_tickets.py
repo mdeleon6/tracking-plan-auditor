@@ -78,7 +78,8 @@ def draft_ticket(problem: str) -> str:
     """Ask Claude to draft a ticket for one detected problem.
 
     A draft that fails the checks (see draft_issues) is sent back with what is wrong, up to MAX_REVISIONS times.
-    The last draft is returned either way: one still flagged keeps its flags on the Tickets page.
+    The last finished draft is returned either way, also when a correction fails (an API error, a cut-off reply):
+    one still flagged keeps its flags on the Tickets page, and the calls already paid for aren't wasted.
     """
     client = anthropic.Anthropic()
     example_path = Path(__file__).parent / "findings" / "003-purchase-missing-shipping-tier.md"
@@ -88,23 +89,30 @@ def draft_ticket(problem: str) -> str:
     )
     messages = [{"role": "user", "content": user_message}]
 
-    for revision in range(MAX_REVISIONS + 1):
-        response = client.beta.messages.create(
-            model="claude-opus-5-5",
-            max_tokens=16000,
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
-            output_config={"effort": "medium"},
-            system=SYSTEM_PROMPT,
-            messages=messages,
-        )
-        text = reply_text(response)
-        issues = draft_issues(text, problem)
-        if not issues or revision == MAX_REVISIONS:
-            return text
+    draft = None
+    for _ in range(MAX_REVISIONS + 1):
+        try:
+            response = client.beta.messages.create(
+                model="claude-opus-5-5",
+                max_tokens=16000,
+                betas=["server-side-fallback-2026-07-01"],
+                fallbacks="default",
+                output_config={"effort": "medium"},
+                system=SYSTEM_PROMPT,
+                messages=messages,
+            )
+            text = reply_text(response)
+        except (RuntimeError, anthropic.AnthropicError):
+            if draft is None:
+                raise
+            return draft
+        draft = text
+        issues = draft_issues(draft, problem)
+        if not issues:
+            return draft
         correction = "Revise the ticket. " + " ".join(issues) + " Return the whole corrected ticket and nothing else."
-        messages += [{"role": "assistant", "content": text}, {"role": "user", "content": correction}]
-    raise AssertionError("unreachable: the last revision always returns")
+        messages += [{"role": "assistant", "content": draft}, {"role": "user", "content": correction}]
+    return draft
 
 
 def find_unsupported_numbers(ticket: str, problem: str) -> set[str]:
@@ -116,23 +124,41 @@ def find_unsupported_numbers(ticket: str, problem: str) -> set[str]:
     return ticket_numbers - problem_numbers
 
 
-# A date like Nov 1, Nov 1, 2020, November 1 or Sept 1, with the end of a range like Nov 1-10 (hyphen or en dash).
-DATE = re.compile(
-    r"\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|"
-    r"Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.? (\d{1,2})(?!\d)(?:\s?[-\u2013]\s?(\d{1,2})(?![\d:]))?(?:,? (\d{4}))?"
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+MONTH = (
+    r"(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|"
+    r"Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?![a-z])"
 )
+# A date like Nov 1, Nov 1, 2020, November 1 or Sept 1, with the end of a range like Nov 1-10 (hyphen or en dash).
+DATE = re.compile(rf"\b{MONTH}\.? (\d{{1,2}})(?!\d)(?:\s?[-\u2013]\s?(\d{{1,2}})(?![\d:]))?(?:,? (\d{{4}})(?![\d/-]))?")
+# A date written day first, like 3 Nov, 3 Nov 2020 or 3rd of November.
+DAY_FIRST = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)? (?:of )?{MONTH}\.?(?:,? (\d{{4}})(?![\d/-]))?")
+# A date in numbers with its year: 2020-11-03, or 11/03/2020, which can be month or day first.
+ISO_DATE = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
+SLASH_DATE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
+
+
+def month_day(month: int, day: int) -> str | None:
+    """Return the month's 3-letter name, or None when month and day can't be a date's."""
+    return MONTHS[month - 1] if 1 <= month <= 12 and 1 <= day <= 31 else None
 
 
 def find_dates(text: str) -> set[tuple[str, int, str | None]]:
     """Return the dates in text as (month, day, year) with the month shortened to 3 letters, and year None if not given.
 
-    A range like Nov 1-10 gives both ends.
+    A range like Nov 1-10 gives both ends. Dates written with slashes are left to find_unsupported_dates, as they can
+    be read either way round.
     """
     dates = set()
     for month, day, range_end, year in DATE.findall(text):
         for each in (day, range_end):
             if each:
                 dates.add((month[:3], int(each), year or None))
+    for day, month, year in DAY_FIRST.findall(text):
+        dates.add((month[:3], int(day), year or None))
+    for year, month, day in ISO_DATE.findall(text):
+        if name := month_day(int(month), int(day)):
+            dates.add((name, int(day), year))
     return dates
 
 
@@ -144,6 +170,10 @@ def find_unsupported_dates(ticket: str, problem: str) -> set[str]:
     given = find_dates(problem)
     days = {(month, day) for month, day, _ in given}
     unsupported = set()
+    for first, second, year in SLASH_DATE.findall(ticket):
+        readings = {(month_day(int(a), int(b)), int(b), year) for a, b in ((first, second), (second, first))}
+        if not readings & given:
+            unsupported.add(f"{first}/{second}/{year}")
     for month, day, year in find_dates(ticket):
         if (month, day, year) not in given and not (year is None and (month, day) in days):
             unsupported.add(f"{month} {day}, {year}" if year else f"{month} {day}")
