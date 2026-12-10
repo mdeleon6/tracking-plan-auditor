@@ -378,7 +378,10 @@ def test_results_page_says_so_when_a_check_found_nothing():
     assert len(page.dataframe) == 0
     messages = [message.value for message in page.success]
     assert len(messages) == 9
-    assert "Every required field reached 99% coverage." in messages
+    assert "Every required field of the events received reached 99% coverage." in messages
+    # Events never received have no rows to check, so the all-clear names only the events received.
+    assert "Every event received arrived on every day of the period." in messages
+    assert "Every value received arrived as the type the tracking plan sets." in messages
 
 
 def test_results_page_leaves_out_the_no_products_column_when_no_listed_field_is_a_product_field():
@@ -779,6 +782,27 @@ def test_a_draft_that_isnt_kept_says_so_and_points_to_its_download(monkeypatch, 
     assert not page.exception
     assert page.warning[0].value.startswith(warning)
     assert any(button.label == "Download ticket" for button in page.get("download_button"))
+
+
+def test_a_draft_with_a_date_not_in_the_check_results_is_flagged(monkeypatch):
+    import ai_tickets
+    import last_run
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(
+        ai_tickets, "draft_ticket", lambda problem: "# A drafted ticket\n**Severity:** High\nDec 8, 2020"
+    )
+    monkeypatch.setattr(last_run, "save", lambda: True)
+    page = AppTest.from_file(str(ROOT / "app_pages" / "tickets.py"), default_timeout=60)
+    page.session_state["results"] = pickle.loads(SNAPSHOT.read_bytes())
+    page = page.run()
+
+    page = next(button for button in page.button if button.label == "Draft ticket").click().run()
+
+    badges = [text.value for text in page.markdown if "-badge[" in text.value]
+    assert not page.exception
+    assert any("Check these dates: Dec 8, 2020" in badge for badge in badges)
+    assert not any("Every number and date" in badge for badge in badges)
 
 
 def test_results_page_lists_days_no_event_arrived_once_for_all_events():

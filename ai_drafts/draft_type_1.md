@@ -1,42 +1,46 @@
-# 456 of 537 `transaction_id` values on purchases arrived as a number instead of a string, Nov 1 to Nov 12, 2020
+# 84.9% of `transaction_id` values on purchase events arrived as a number instead of a string from Nov 1, 2020 to Nov 12, 2020
 
 **Event:** purchase
 **Found by:** · **Date found:** · **Severity:** High
 
 ## Description
-The tracking plan says `transaction_id` on the `purchase` event (in `event_params`) should always be a string. From Nov 1, 2020 to Nov 12, 2020, 456 of 537 values (84.9%) arrived as a number.
+The tracking plan sets the `transaction_id` field (in `event_params`) on the `purchase` event to the string type. From Nov 1, 2020 to Nov 12, 2020, 456 of 537 `transaction_id` values (84.9%) arrived as a number instead.
 
-On Nov 11 and Nov 12, 2020, both types arrived on the same day. According to the check results, no wrong-type values arrived on any other day in the checked period (Nov 1, 2020 to Jan 31, 2021). The check results do not say what caused the change in type.
+From Nov 1, 2020 to Nov 10, 2020, no `transaction_id` values arrived as a string. On Nov 11, 2020 and Nov 12, 2020, values arrived as both types. From Nov 13, 2020 to Jan 31, 2021, no values of the wrong type were found.
 
 `transaction_id` is used for order counts, for removing duplicate purchases, and for matching orders to the order system.
 
 ## Evidence (Nov 1, 2020 – Jan 31, 2021)
-- Check: field data type. A field is flagged when any value arrives as a different type than the tracking plan sets.
-- Nov 1 to Nov 12, 2020: 456 of 537 `transaction_id` values (84.9%) arrived as a number.
-- Nov 11, 2020: 35 of 63 values arrived as a number. Both types arrived on this day.
-- Nov 12, 2020: 1 of 54 values arrived as a number. Both types arrived on this day.
-- Nov 1 to Nov 10, 2020: The check results do not list these as days when both types arrived. They do not give counts for each of these days.
-- Nov 13, 2020 to Jan 31, 2021: The check results report no wrong-type values. They do not give value counts for this range. The check only shows which types were received. It does not show whether all purchases were received or whether the string values are correct.
-- Missing from the check results:
-  - The number of purchase events without any `transaction_id`.
-  - The total number of values for the full period.
+- Check run: field data type. A field is flagged when any value arrives as a different type than the tracking plan sets.
+- Field: `transaction_id`. Location: `event_params`. Type set by the tracking plan: string. Wrong type received: number.
+- Nov 1, 2020 to Nov 12, 2020: 456 of 537 values (84.9%) arrived as a number.
+- Nov 1, 2020 to Nov 10, 2020: no values arrived as a string. The check results do not give daily counts for these days.
+- Nov 11, 2020: values arrived as both types, with 35 of 63 as a number.
+- Nov 12, 2020: values arrived as both types, with 1 of 54 as a number.
+- Nov 13, 2020 to Jan 31, 2021: no values of the wrong type. The check results say this range may include days when the field had no values at all. They do not say which days, if any, those were.
+- The check results only cover the type of each value. They do not show whether the number values match the IDs held in the order system. They also do not show whether any part of an ID was changed or lost when it was sent as a number.
 
 ## Impact
-This is **High** because `transaction_id` feeds order counts, duplicate removal, and matching to the order system. Order counts are a key business number. Until the number-type values are reviewed, order numbers for Nov 1 to Nov 12, 2020 cannot be trusted.
+`transaction_id` is used to count orders, remove duplicate purchases and match orders to the order system. Order counts are a key business number. For Nov 1, 2020 to Nov 12, 2020, these uses may be affected in the following ways:
 
-The following risks are possible and unconfirmed. The check results do not show whether any of them happened:
-- **Duplicate removal:** Duplicate removal may fail if the same ID arrived once as a number and once as a string. This could happen on Nov 11 and Nov 12, when both types arrived. Duplicates would then be counted as separate orders.
-- **Matching to the order system:** Matching may fail or skip rows where the type does not match what the order system stores.
-- **Changed IDs:** Storing an ID as a number can change it, for example by dropping leading zeros or losing digits on long IDs. A changed ID would no longer match its order.
+- **Matching to the order system:** IDs sent as numbers may not match the string IDs in the order system. Any purchases that fail to match would be left out of order matching for those days.
+- **Removing duplicates:** On Nov 11, 2020 and Nov 12, 2020, both types arrived. If the same purchase was sent once as a number and once as a string, the two copies might not be recognised as duplicates. That could cause the purchase to be counted twice.
+- **Possible changes to the ID itself (unconfirmed):** When an ID is stored as a number, some characters can be changed or dropped, such as leading zeros. The check results do not show whether this happened here.
+
+The severity is High because order counts depend on this field, so they cannot be trusted for Nov 1, 2020 to Nov 12, 2020 until the effect is checked.
+
+The check results do not show that data from Nov 13, 2020 onward is complete or correct. They only show that no values of the wrong type were found in that range.
 
 ## Suggested next steps
-- Get per-day value counts for Nov 1 to Nov 10, 2020. These would confirm whether every value on those days arrived as a number.
-- Compare number-type `transaction_id` values from Nov 1 to Nov 12, 2020 with order system IDs. Check whether each one still matches exactly, with no leading zeros dropped and no digits lost.
-- On Nov 11 and Nov 12, 2020, check whether any `transaction_id` appears both as a number and as a string. If it does, check whether those purchases were counted twice.
-- Ask whoever owns tracking for the `purchase` event what changed around Nov 11 to Nov 12, 2020, when number values stopped arriving.
-- Re-run order counts and order system matching for Nov 1 to Nov 12, 2020, with all `transaction_id` values handled as strings.
+- Find out whether a change to how `transaction_id` is sent was made on or around Nov 11, 2020 and Nov 12, 2020, when both types arrived. This is a possible explanation and has not been confirmed.
+- Take a sample of the number values from Nov 1, 2020 to Nov 12, 2020 and compare them with the matching orders in the order system. This will show whether the IDs are intact and whether they match once converted to a string.
+- For Nov 11, 2020 and Nov 12, 2020, check whether any purchase appears with the same ID in both types. This would show whether duplicate removal missed any purchases.
+- Confirm whether the analyses and reports that use order counts for Nov 1, 2020 to Nov 12, 2020 convert `transaction_id` to a string before counting, removing duplicates or matching.
+- Find out which days, if any, from Nov 13, 2020 to Jan 31, 2021 had no `transaction_id` values.
 
 ## Acceptance criteria
-- All `transaction_id` values on `purchase` events arrive as a string, as the tracking plan sets.
-- Number-type values from Nov 1 to Nov 12, 2020 are either converted to strings that exactly match order system IDs or marked as unmatched, with the unmatched count recorded.
-- Order counts and duplicate removal for Nov 1 to Nov 12, 2020 are rechecked against the order system after the values are handled as strings.
+- All `transaction_id` values on `purchase` events arrive as a string, as set by the tracking plan.
+- For Nov 1, 2020 to Nov 12, 2020, one of the following is true:
+  - the number values are confirmed to match the order system once converted to a string, or
+  - the affected purchases are clearly identified so analyses can handle them.
+- Duplicate removal for Nov 11, 2020 and Nov 12, 2020 is confirmed to treat an ID the same way whether it arrived as a number or a string.

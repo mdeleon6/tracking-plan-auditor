@@ -110,7 +110,7 @@ with fields:
         listed = listed.assign(no_products=no_products)
     show_table(
         listed,
-        f"Every required field reached {min_coverage}% coverage.",
+        f"Every required field of the events received reached {min_coverage}% coverage.",
         alt=f"Required fields below {min_coverage}% coverage",
         column_config={
             "event_name": "Event",
@@ -205,7 +205,7 @@ with volume:
     )
     show_table(
         missing,
-        "Every event arrived on every day of the period.",
+        "Every event received arrived on every day of the period.",
         alt="Stretches of days with no data, for all events or for each event",
         column_config={
             "From": st.column_config.DateColumn("From", format="MMM D, YYYY"),
@@ -235,7 +235,7 @@ with types:
     st.subheader("Days with values of the wrong type")
     show_table(
         with_dates(results["type_mismatches"]),
-        "Every value arrived as the type the tracking plan sets.",
+        "Every value received arrived as the type the tracking plan sets.",
         alt="Days with values of the wrong type",
         column_order=[
             "event_date",

@@ -13,6 +13,7 @@ from ai_tickets import (
     describe_all,
     draft_ticket,
     find_severity,
+    find_unsupported_dates,
     find_unsupported_numbers,
 )
 from run_checks import DEMO
@@ -71,7 +72,7 @@ for number, problem in enumerate(problems[check], start=1):
                 "Set the ANTHROPIC_API_KEY environment variable to draft tickets with Claude.", icon=":material/key:"
             )
         elif st.button("Draft ticket", key=f"draft_{key}", icon=":material/edit_note:"):
-            with st.spinner("Claude is drafting the ticket..."):
+            with st.spinner("Claude is drafting the ticket, then correcting any numbers or dates it can't support..."):
                 try:
                     drafts[key] = draft_ticket(problem)
                 except (RuntimeError, OSError, anthropic.AnthropicError) as error:
@@ -105,6 +106,7 @@ for number, problem in enumerate(problems[check], start=1):
             ticket = drafts[key]
             severity = find_severity(ticket)
             unsupported = find_unsupported_numbers(ticket, problem)
+            unsupported_dates = find_unsupported_dates(ticket, problem)
             with st.container(horizontal=True):
                 if severity:
                     st.badge(f"Severity: {severity}", icon=":material/flag:", color="blue")
@@ -116,8 +118,14 @@ for number, problem in enumerate(problems[check], start=1):
                         icon=":material/warning:",
                         color="orange",
                     )
-                else:
-                    st.badge("Every number is in the check results", icon=":material/check:", color="green")
+                if unsupported_dates:
+                    st.badge(
+                        f"Check these dates: {'; '.join(sorted(unsupported_dates))}",
+                        icon=":material/warning:",
+                        color="orange",
+                    )
+                if not unsupported and not unsupported_dates:
+                    st.badge("Every number and date is in the check results", icon=":material/check:", color="green")
             with st.container(border=True):
                 st.markdown(tidy(ticket))
             st.download_button(

@@ -2,6 +2,7 @@
 
 import re
 import shutil
+import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 import anthropic
 import pandas as pd
 
+import plan
 from checks import check_saved_results, split_low_days
 from describe import (
     describe_coverage_dips,
@@ -23,8 +25,8 @@ from describe import (
     format_stretch,
 )
 from plan import load_event_severities, load_event_uses, load_field_uses, load_holidays
-from run_checks import run_all_checks
-from settings import run_settings
+from run_checks import SNAPSHOT, load_snapshot, run_all_checks
+from settings import APP_FOLDER, run_settings
 
 SYSTEM_PROMPT = """
 You write data quality tickets from the results of automated tracking checks. The checks have already run and detected the problem. You do not run anything and you cannot see the underlying data, so you only know what is in the input.
@@ -37,7 +39,7 @@ Only call a date a holiday if the check results name a holiday next to it. A hol
 
 A check result only shows what was received. No rows on a day does not prove whether the activity happened, so do not say a gap comes from missing data rather than real behavior. Rows on a day do not prove the data is complete, so do not use them to say that totals are correct or unaffected.
 
-Only use numbers exactly as they appear in the input. Do not calculate, convert or round any number. If a number you would want is missing, say it is missing. Never estimate.
+Only use numbers and dates exactly as they appear in the input. Do not calculate, convert or round any number. Do not work out any date either, such as the day before or after a date you were given, or the days between two dates. If a number or date you would want is missing, say it is missing. Never estimate.
 
 Do not invent queries, code, file names, links or people.
 
@@ -46,6 +48,7 @@ Choose severity by what the problem breaks, and give your reason in the Impact s
 - Medium: a secondary total or one type of breakdown is affected, but no key business number depends on the missing data. A breakdown of a key number, such as conversion by product, is Medium when the overall number is not affected.
 - Low: too small to change any decision, such as a few events on a single day, or reporting nobody acts on.
 If the check results say "Severity set by the tracking plan", use that severity exactly. If you think it should be different, keep the plan's severity and add a next step asking the plan owner to review the rating.
+In the header, write the severity as "**Severity:** High", "**Severity:** Medium" or "**Severity:** Low", with nothing after it on that line. Give the reason in the Impact section, not in the header.
 
 You will be given an example ticket inside <example_ticket> tags. Copy its sections, order and tone only. Never reuse its events, dates, numbers or references to past experience. Leave "Found by" and "Date found" blank for a person to fill in. Do not carry over any possible cause, impact, next step or acceptance criterion from the example. Do not reuse the example's wording or the questions it asks.
 
@@ -54,26 +57,13 @@ In the ticket, call the information you were given "the check results". Never wr
 
 OUTPUT_FOLDER = Path(__file__).parent / "ai_drafts"
 
+# How many times a draft with numbers or dates not in the check results, or no readable severity, is sent back to
+# Claude to correct. Each is another paid call, made only for a flagged draft.
+MAX_REVISIONS = 2
 
-def draft_ticket(problem: str) -> str:
-    """Ask Claude to draft a ticket for one detected problem."""
-    client = anthropic.Anthropic()
-    example_path = Path(__file__).parent / "findings" / "003-purchase-missing-shipping-tier.md"
-    example = example_path.read_text(encoding="utf-8")
-    user_message = (
-        f"<example_ticket>\n{example}\n</example_ticket>\n\n<detected_problem>\n{problem}\n</detected_problem>"
-    )
 
-    response = client.beta.messages.create(
-        model="claude-opus-5-5",
-        max_tokens=16000,
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
-        output_config={"effort": "medium"},
-        system=SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": user_message}],
-    )
-
+def reply_text(response) -> str:
+    """Return the ticket text of Claude's reply, or raise a clear error when there is no full ticket."""
     if response.stop_reason == "refusal":
         raise RuntimeError("Claude declined to write this ticket.")
     if response.stop_reason == "max_tokens":
@@ -82,6 +72,39 @@ def draft_ticket(problem: str) -> str:
     if not text:
         raise RuntimeError("Claude returned no ticket text. Try drafting it again.")
     return text
+
+
+def draft_ticket(problem: str) -> str:
+    """Ask Claude to draft a ticket for one detected problem.
+
+    A draft that fails the checks (see draft_issues) is sent back with what is wrong, up to MAX_REVISIONS times.
+    The last draft is returned either way: one still flagged keeps its flags on the Tickets page.
+    """
+    client = anthropic.Anthropic()
+    example_path = Path(__file__).parent / "findings" / "003-purchase-missing-shipping-tier.md"
+    example = example_path.read_text(encoding="utf-8")
+    user_message = (
+        f"<example_ticket>\n{example}\n</example_ticket>\n\n<detected_problem>\n{problem}\n</detected_problem>"
+    )
+    messages = [{"role": "user", "content": user_message}]
+
+    for revision in range(MAX_REVISIONS + 1):
+        response = client.beta.messages.create(
+            model="claude-opus-5-5",
+            max_tokens=16000,
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+            output_config={"effort": "medium"},
+            system=SYSTEM_PROMPT,
+            messages=messages,
+        )
+        text = reply_text(response)
+        issues = draft_issues(text, problem)
+        if not issues or revision == MAX_REVISIONS:
+            return text
+        correction = "Revise the ticket. " + " ".join(issues) + " Return the whole corrected ticket and nothing else."
+        messages += [{"role": "assistant", "content": text}, {"role": "user", "content": correction}]
+    raise AssertionError("unreachable: the last revision always returns")
 
 
 def find_unsupported_numbers(ticket: str, problem: str) -> set[str]:
@@ -93,10 +116,65 @@ def find_unsupported_numbers(ticket: str, problem: str) -> set[str]:
     return ticket_numbers - problem_numbers
 
 
+# A date like Nov 1, Nov 1, 2020, November 1 or Sept 1, with the end of a range like Nov 1-10 (hyphen or en dash).
+DATE = re.compile(
+    r"\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|"
+    r"Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.? (\d{1,2})(?!\d)(?:\s?[-\u2013]\s?(\d{1,2})(?![\d:]))?(?:,? (\d{4}))?"
+)
+
+
+def find_dates(text: str) -> set[tuple[str, int, str | None]]:
+    """Return the dates in text as (month, day, year) with the month shortened to 3 letters, and year None if not given.
+
+    A range like Nov 1-10 gives both ends.
+    """
+    dates = set()
+    for month, day, range_end, year in DATE.findall(text):
+        for each in (day, range_end):
+            if each:
+                dates.add((month[:3], int(each), year or None))
+    return dates
+
+
+def find_unsupported_dates(ticket: str, problem: str) -> set[str]:
+    """Return the dates in the ticket that are not in the problem text, like Dec 8 or Dec 8, 2020.
+
+    A date written without its year counts if the problem has that month and day in any year.
+    """
+    given = find_dates(problem)
+    days = {(month, day) for month, day, _ in given}
+    unsupported = set()
+    for month, day, year in find_dates(ticket):
+        if (month, day, year) not in given and not (year is None and (month, day) in days):
+            unsupported.add(f"{month} {day}, {year}" if year else f"{month} {day}")
+    return unsupported
+
+
 def find_severity(ticket: str) -> str | None:
     """Return the severity from the ticket header, or None if it is not High, Medium or Low."""
     match = re.search(r"\*\*Severity:\*\* (High|Medium|Low)\s*$", ticket, re.MULTILINE)
     return match.group(1) if match else None
+
+
+def draft_issues(ticket: str, problem: str) -> list[str]:
+    """Say what in a draft fails the checks, as instructions to Claude for correcting it, or nothing if it passes."""
+    issues = []
+    if numbers := find_unsupported_numbers(ticket, problem):
+        issues.append(
+            f"These numbers are not in the check results: {', '.join(sorted(numbers))}. Remove each one, or use a "
+            "number exactly as the check results give it. If a number you need is missing, say it is missing."
+        )
+    if dates := find_unsupported_dates(ticket, problem):
+        issues.append(
+            f"These dates are not in the check results: {'; '.join(sorted(dates))}. Use only dates exactly as the "
+            "check results give them, and do not work out a date. If a date you need is missing, say it is missing."
+        )
+    if not find_severity(ticket):
+        issues.append(
+            'The header has no severity the checks can read. Write it as "**Severity:** High", "**Severity:** Medium" '
+            'or "**Severity:** Low", with nothing after it on that line, and give the reason in the Impact section.'
+        )
+    return issues
 
 
 def save_drafts(
@@ -105,7 +183,8 @@ def save_drafts(
     skip: Callable[[str], bool] = lambda problem: False,
     folder: Path = OUTPUT_FOLDER,
 ) -> None:
-    """Draft a ticket for each problem, save it in folder, and print its severity and any numbers not in the check results."""
+    """Draft a ticket for each problem, save it in folder, and print its severity and any numbers or dates not in the
+    check results."""
     folder.mkdir(exist_ok=True)
     for number, problem in enumerate(problems, start=1):
         if skip(problem):
@@ -113,7 +192,12 @@ def save_drafts(
         ticket = draft_ticket(problem)
         (folder / f"{prefix}{number}.md").write_text(ticket, encoding="utf-8")
         severity = find_severity(ticket) or "SEVERITY MISSING"
-        print(f"{prefix}{number}", severity, find_unsupported_numbers(ticket, problem))
+        print(
+            f"{prefix}{number}",
+            severity,
+            find_unsupported_numbers(ticket, problem) or "",
+            find_unsupported_dates(ticket, problem) or "",
+        )
 
 
 def data_period(settings: dict) -> str:
@@ -154,7 +238,9 @@ def describe_all(results: dict) -> dict[str, list[str]]:
             max_drop=settings["max_drop"],
             window=settings["shift_window_days"],
         ),
-        "type_mismatches": describe_type_mismatches(results["type_mismatches"], field_uses, period),
+        "type_mismatches": describe_type_mismatches(
+            results["type_mismatches"], field_uses, settings["start_date"], settings["end_date"]
+        ),
         "missing_days": describe_missing_days(
             results["missing_days"],
             results["daily_event_counts"],
@@ -251,13 +337,26 @@ def replace_drafts(new_folder: Path) -> None:
     shutil.rmtree(backup, ignore_errors=True)
 
 
-def draft_all_tickets() -> None:
-    """Run every check once and draft a ticket for every problem found, replacing the old drafts.
+def saved_run() -> dict:
+    """Load the saved demo run, and read the tracking plan it was checked against rather than the one in Setup."""
+    try:
+        results = load_snapshot()
+    except FileNotFoundError:
+        raise FileNotFoundError(
+            f"There is no saved run at {SNAPSHOT}. Save one with python run_checks.py --snapshot."
+        ) from None
+    plan.PLAN_DIR = APP_FOLDER / run_settings(results)["plan_dir"]
+    return results
 
+
+def draft_all_tickets(saved: bool = False) -> None:
+    """Draft a ticket for every problem found, replacing the old drafts.
+
+    Runs every check once, or with saved, uses the saved demo run, so the drafts match what the demo shows.
     New drafts are written to a temporary folder first, so if the checks or any draft fail,
     the old drafts stay as they were.
     """
-    problems_by_check = describe_all(run_all_checks())
+    problems_by_check = describe_all(saved_run() if saved else run_all_checks())
     with tempfile.TemporaryDirectory() as temporary:
         new_folder = Path(temporary)
         for check, problems in problems_by_check.items():
@@ -267,4 +366,4 @@ def draft_all_tickets() -> None:
 
 
 if __name__ == "__main__":
-    draft_all_tickets()
+    draft_all_tickets(saved="--saved" in sys.argv)

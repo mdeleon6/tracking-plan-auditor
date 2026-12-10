@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 
 import ai_tickets
-from ai_tickets import find_severity, find_unsupported_numbers, with_event_records
+from ai_tickets import find_severity, find_unsupported_dates, find_unsupported_numbers, with_event_records
 
 
 def test_find_severity_reads_the_header():
@@ -15,6 +15,12 @@ def test_find_severity_rejects_anything_else():
     assert find_severity("**Severity:** Medium, set by the tracking plan.\n") is None
 
 
+def test_claude_is_told_not_to_work_out_dates():
+    assert "Do not work out any date either, such as the day before or after a date you were given" in (
+        ai_tickets.SYSTEM_PROMPT
+    )
+
+
 def test_unsupported_numbers_ignore_thousands_separators():
     assert find_unsupported_numbers("1,533 records on Nov 1, 2020", "1533 records on Nov 1, 2020") == set()
 
@@ -23,6 +29,73 @@ def fake_client(stop_reason: str, content: list) -> SimpleNamespace:
     """Return a stand-in for the Anthropic client that answers with the given reply."""
     reply = SimpleNamespace(stop_reason=stop_reason, content=content)
     return SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=lambda **kwargs: reply)))
+
+
+def test_unsupported_dates_catch_days_worked_out_from_a_given_date():
+    problem = "Dates with no data:\n- Nov 1, 2020 to Nov 22, 2020\nDec 9, 2020: 10 of 18"
+
+    ticket = "From Nov 1 \u2013 Dec 8, 2020, then Nov 23, 2020, Nov 1-22 and Nov 1 \u2013 24. Dec 9, 2020 is given. May 2 too."
+
+    assert find_unsupported_dates(ticket, problem) == {"Dec 8, 2020", "Nov 23, 2020", "Nov 24", "May 2"}
+
+
+def test_unsupported_dates_check_the_year_when_the_ticket_gives_one():
+    problem = "Flagged days:\n- Jan 2, 2021"
+
+    assert find_unsupported_dates("January 2, 2021 and Jan 2", problem) == set()
+    assert find_unsupported_dates("Jan 2, 2020", problem) == {"Jan 2, 2020"}
+
+
+def test_severity_with_a_note_after_it_is_not_read():
+    assert find_severity("**Severity:** High (set by the tracking plan)\n") is None
+
+
+def replying_client(replies: list[str], sent: list) -> SimpleNamespace:
+    """Return a stand-in for the Anthropic client that answers with each reply in turn, noting the messages sent."""
+    replies = iter(replies)
+
+    def create(**kwargs):
+        sent.append([dict(message) for message in kwargs["messages"]])
+        text = SimpleNamespace(type="text", text=next(replies))
+        return SimpleNamespace(stop_reason="end_turn", content=[text])
+
+    return SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
+
+
+PROBLEM = "Event: purchase\nDates with no data:\n- Nov 1, 2020 to Nov 22, 2020\nDays: 22 of 92."
+CLEAN = "# purchase has no data\n**Severity:** High\nNo data on 22 of 92 days, Nov 1, 2020 to Nov 22, 2020."
+
+
+def test_a_flagged_draft_is_sent_back_with_what_is_wrong(monkeypatch):
+    flagged = "# purchase has no data\n**Severity:** High (set by the plan)\nData starts on Nov 23, 2020, 23 days in."
+    sent = []
+    monkeypatch.setattr(ai_tickets.anthropic, "Anthropic", lambda: replying_client([flagged, CLEAN], sent))
+
+    assert ai_tickets.draft_ticket(PROBLEM) == CLEAN
+
+    assert len(sent) == 2
+    assert sent[1][1] == {"role": "assistant", "content": flagged}
+    correction = sent[1][2]["content"]
+    assert "These numbers are not in the check results: 23." in correction
+    assert "These dates are not in the check results: Nov 23, 2020." in correction
+    assert "The header has no severity the checks can read." in correction
+
+
+def test_a_clean_draft_is_not_sent_back(monkeypatch):
+    sent = []
+    monkeypatch.setattr(ai_tickets.anthropic, "Anthropic", lambda: replying_client([CLEAN], sent))
+
+    assert ai_tickets.draft_ticket(PROBLEM) == CLEAN
+    assert len(sent) == 1
+
+
+def test_a_draft_still_flagged_after_the_last_revision_is_returned_with_its_flags(monkeypatch):
+    drafts = [f"# Draft {number}\n**Severity:** High\nData starts on Nov 23, 2020." for number in range(1, 4)]
+    sent = []
+    monkeypatch.setattr(ai_tickets.anthropic, "Anthropic", lambda: replying_client(drafts, sent))
+
+    assert ai_tickets.draft_ticket(PROBLEM) == drafts[-1]
+    assert len(sent) == ai_tickets.MAX_REVISIONS + 1
 
 
 def test_a_cut_off_ticket_is_not_returned(monkeypatch):
@@ -61,6 +134,41 @@ def test_old_drafts_are_kept_when_drafting_fails(tmp_path, monkeypatch):
 
     assert [path.name for path in tmp_path.glob("*.md")] == ["draft_1.md"]
     assert (tmp_path / "draft_1.md").read_text(encoding="utf-8") == "old ticket"
+
+
+def test_saved_drafts_use_the_saved_run_and_its_plan_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(ai_tickets, "OUTPUT_FOLDER", tmp_path / "drafts")
+    monkeypatch.setattr(ai_tickets.plan, "PLAN_DIR", None)
+    monkeypatch.setattr(ai_tickets, "run_all_checks", lambda: pytest.fail("the audit should not run"))
+    monkeypatch.setattr(ai_tickets, "load_snapshot", lambda: {"settings": {"plan_dir": "saved_plan"}})
+    seen = {}
+
+    def describe(results: dict) -> dict:
+        """Note the results and plan folder the drafts are described from."""
+        seen.update(results=results, plan_dir=ai_tickets.plan.PLAN_DIR)
+        return {"field_gaps": ["problem 1"]}
+
+    monkeypatch.setattr(ai_tickets, "describe_all", describe)
+    monkeypatch.setattr(ai_tickets, "draft_ticket", lambda problem: "new ticket")
+
+    ai_tickets.draft_all_tickets(saved=True)
+
+    assert seen == {
+        "results": {"settings": {"plan_dir": "saved_plan"}},
+        "plan_dir": ai_tickets.APP_FOLDER / "saved_plan",
+    }
+    assert (tmp_path / "drafts" / "draft_1.md").read_text(encoding="utf-8") == "new ticket"
+
+
+def test_saved_drafts_without_a_saved_run_say_how_to_save_one(monkeypatch):
+    def missing() -> dict:
+        """Fail like a missing demo/results.pkl."""
+        raise FileNotFoundError("results.pkl")
+
+    monkeypatch.setattr(ai_tickets, "load_snapshot", missing)
+
+    with pytest.raises(FileNotFoundError, match=r"run_checks\.py --snapshot"):
+        ai_tickets.draft_all_tickets(saved=True)
 
 
 def test_each_pair_gets_its_events_record_count_over_the_whole_period():

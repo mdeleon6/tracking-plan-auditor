@@ -4,37 +4,48 @@
 **Found by:** · **Date found:** · **Severity:** High
 
 ## Description
-The `add_to_cart` event has no rows on 18 of the 92 days between Nov 1, 2020 and Jan 31, 2021. The empty days fall in two date ranges: Nov 2–15, 2020 and Nov 21–24, 2020. At least one other event was received on every one of these days, so the data set as a whole is not empty on these dates. Several events tied to shopping and checkout, including `view_item`, `begin_checkout`, `add_shipping_info`, `add_payment_info` and `purchase`, were received on every day of the period.
+The `add_to_cart` event has no rows on 18 of the 92 days from Nov 1, 2020 to Jan 31, 2021. Other events were received on every one of those days. The days with no `add_to_cart` data fall in two date ranges, Nov 2–Nov 15, 2020 and Nov 21–Nov 24, 2020. From Nov 25, 2020 to the end of the period, `add_to_cart` has data every day.
 
-The check results show only that no `add_to_cart` rows were received on these days. They do not show whether people added items to their carts on those days, so it is not known whether this is a tracking gap or a real lack of activity.
-
-Two other events also have empty days that overlap with these dates: `select_item` and `view_item_list`. These events appear together on some dates, but that does not show they have a shared cause.
+The check results show only what was received. They do not show whether people added items to their carts on the missing days. The cause of the gaps is not known.
 
 ## Evidence (Nov 1, 2020 – Jan 31, 2021)
-- Found by the automated missing-days check, which flags any day in the data period on which an event has no rows.
-- `add_to_cart` has no data on 18 of 92 days:
+- **Days with no data:** `add_to_cart` has no data on 18 of 92 days.
+- **Days with data:** the check results report 58543 `add_to_cart` events across the 74 days with data.
+- **Dates with data:**
+  - Nov 1, 2020
+  - Nov 16, 2020 to Nov 20, 2020
+  - Nov 25, 2020 to Jan 31, 2021
+- **Dates with no data:**
   - Nov 2, 2020 to Nov 15, 2020
   - Nov 21, 2020 to Nov 24, 2020
-- Total `add_to_cart` events received on the 74 days with data: 58543. The check results do not include daily counts, so it is not known whether volumes on those 74 days are complete or normal.
-- At least one other event was received on every one of the 18 days.
-- Events with data on every day of the period: `add_payment_info`, `add_shipping_info`, `begin_checkout`, `click`, `first_visit`, `page_view`, `purchase`, `scroll`, `select_promotion`, `session_start`, `user_engagement`, `view_item`, `view_promotion`, `view_search_results`.
-- `select_item` also has no data on 16 of the 18 days: Nov 2, 2020 to Nov 15, 2020, and Nov 21, 2020 to Nov 22, 2020. Across the whole period, `select_item` has no data on 22 days.
-- `view_item_list` also has no data on 4 of the 18 days: Nov 12, 2020 to Nov 14, 2020, and Nov 24, 2020. Across the whole period, `view_item_list` has no data on 59 days.
-- The tracking plan sets the severity for this check to High.
+- **Other events on the missing days:** at least one other event was received on every day that `add_to_cart` has no data.
+- **Events with data on every day of the period:**
+  - Funnel steps on either side of `add_to_cart`: `view_item`, `begin_checkout`, `add_shipping_info`, `add_payment_info` and `purchase`.
+  - All other events with complete days: `click`, `first_visit`, `page_view`, `scroll`, `select_promotion`, `session_start`, `user_engagement`, `view_promotion` and `view_search_results`.
+- **`select_item` gaps on the same days:** `select_item` also has no data on 16 of the 18 missing days: Nov 2, 2020 to Nov 15, 2020 and Nov 21, 2020 to Nov 22, 2020. Across the whole period, `select_item` has no data on 22 days when other events arrived.
+- **`view_item_list` gaps on the same days:** `view_item_list` also has no data on 4 of the 18 missing days: Nov 12, 2020 to Nov 14, 2020 and Nov 24, 2020. Across the whole period, `view_item_list` has no data on 59 days when other events arrived.
+- **Overlap is not a shared cause:** the overlap with `select_item` and `view_item_list` is only partial. It does not show that the gaps share a cause.
+- **Not in the check results:**
+  - Daily `add_to_cart` counts.
+  - Counts of other events on the missing days.
+  - Which specific days `select_item` and `view_item_list` are missing outside these 18 days.
 
 ## Impact
-The tracking plan lists `add_to_cart` as an input to the add-to-cart rate, the cart-to-purchase conversion rate and the checkout funnel. These are key business numbers. On the 18 empty days, `view_item`, `begin_checkout` and `purchase` were all received but `add_to_cart` was not. Any of these numbers that covers these dates, whether for a single day or for the full period, cannot be trusted until the reason for the gap is known. The funnel would show people moving from viewing items to checkout and purchase with no add-to-cart step in between.
+The tracking plan sets this issue's severity as High. According to the tracking plan, `add_to_cart` is used in the add-to-cart rate, the cart-to-purchase conversion rate and the checkout funnel.
 
-The severity is High, as set by the tracking plan. This rating fits the impact described above, because conversion rates depend directly on this event.
+These are key conversion numbers. Any of them calculated over a date range that includes the missing days cannot be trusted. On those days the funnel shows activity before and after the cart step (`view_item`, `begin_checkout`, `purchase` and others have data), but nothing at the cart step itself.
 
-Rows on the other 74 days do not show that `add_to_cart` data is complete on those days. The total of 58543 events should not be treated as a full count for the period.
+Trends across November 2020 will also be misleading. Cart activity would appear to stop and restart, and the check results do not show whether that matches what users actually did.
+
+Rows received on the days with data do not prove those days are complete. The check results do not confirm that `add_to_cart` totals for the other 74 days are correct.
 
 ## Suggested next steps
-- Confirm whether people added items to carts on Nov 2–15 and Nov 21–24, 2020, and whether `add_to_cart` events from those dates exist anywhere upstream and can be re-loaded.
-- Check whether the empty days for `select_item` and `view_item_list` are linked to the `add_to_cart` gap or are separate issues. `view_item_list` has empty days well beyond these dates and may need its own ticket.
-- Get daily `add_to_cart` counts for the full period to check whether the days around the two empty ranges show unusually low volumes. These counts are not in the check results.
-- Until this is resolved, tell owners of the add-to-cart rate, cart-to-purchase conversion rate and checkout funnel reports which dates are affected.
+- **Confirm whether events exist upstream.** Check whether `add_to_cart` events for Nov 2–Nov 15, 2020 and Nov 21–Nov 24, 2020 exist at the collection source and can be reloaded, or whether they were never sent.
+- **Check for tracking changes.** Look for any change to `add_to_cart` tracking, the site, or data loading around these date ranges. Treat any match as a possible cause until confirmed.
+- **Investigate the related gaps.** Look into the `select_item` and `view_item_list` gaps alongside this one, without assuming they have the same cause as the `add_to_cart` gap. Get the full list of their missing days, which is not in the check results.
+- **Flag affected reports.** Until this is resolved, flag or exclude the missing dates in any report of add-to-cart rate, cart-to-purchase conversion rate or the checkout funnel.
 
 ## Acceptance criteria
-- `add_to_cart` has rows on every day from Nov 1, 2020 to Jan 31, 2021, or the empty days are confirmed and documented as a real lack of add-to-cart activity.
-- Until then, any report of add-to-cart rate, cart-to-purchase conversion rate or the checkout funnel that covers Nov 2–15 or Nov 21–24, 2020 excludes those dates or clearly flags them.
+- `add_to_cart` has rows on every day in Nov 1, 2020 – Jan 31, 2021 on which other events were received. If the data cannot be recovered, the missing dates are documented with a confirmed reason.
+- Reports using the add-to-cart rate, cart-to-purchase conversion rate or checkout funnel either exclude the missing dates or clearly mark them as incomplete.
+- The automated missing-days check returns no flagged days for `add_to_cart` in this period, or only the documented ones.

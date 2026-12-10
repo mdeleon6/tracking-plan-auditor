@@ -1,34 +1,38 @@
-# `view_item_list` received 1 event on Nov 18, 2020, 25.0% of its typical count
+# `view_item_list` received 1 event on Nov 18, 2020, which is 25.0% of its typical count
 
 **Event:** view_item_list
 **Found by:** · **Date found:** · **Severity:** Low
 
 ## Description
-An automated low-volume check flagged one day for the `view_item_list` event. On Nov 18, 2020, 1 event was received. The typical count for that day is 4, so the day reached 25.0% of typical.
+An automated low-volume check flagged one day for the `view_item_list` event. On Nov 18, 2020, 1 event was received. The typical count for that weekday is 4. The check flags a day when an event's count is below 50% of its typical count, and "typical" means the median count for that weekday.
 
-The check flags a day when an event's count is below 0.5 of its typical count. "Typical" means the median count for that weekday.
+The check results do not say whether this low count reflects real user behavior, partial data delivery, or something else. The cause is unknown.
 
-The check results do not show why the count was low. Fewer events received on a day does not prove whether fewer list views actually happened or whether events were not recorded. Nov 18, 2020 is not on the holiday calendar in the tracking plan.
-
-## Evidence
-- Check: low volume, `view_item_list`.
-- Number of flagged days: 1.
-- Nov 18, 2020: 1 event received, typical 4, 25.0% of typical.
-- Nov 18, 2020 has no holiday name in the check results, so it is not on the tracking plan's holiday calendar.
-- The check results also list many days with no `view_item_list` data at all between Nov 12, 2020 and Jan 31, 2021. This includes Nov 17, 2020 and Nov 19, 2020, the days directly before and after the flagged day. Those days are covered in a separate missing-day ticket and are not part of this one. It has not been confirmed whether the low count on Nov 18 and the days with no data have anything in common.
+## Evidence (Nov 1, 2020 – Jan 31, 2021)
+- Nov 18, 2020: 1 event, typical 4, 25.0% of typical.
+- This is the only day the low-volume check flagged for this event in the data period.
+- No holiday name appears next to Nov 18, 2020 in the check results. This means the date is not on the tracking plan's holiday calendar.
+- The check results also list many days with no `view_item_list` rows while other events arrived. These include Nov 16, 2020 to Nov 17, 2020 and Nov 19, 2020. Those days are covered in a separate missing-day ticket and are not part of this one. The check results do not show whether those days share a cause with Nov 18, 2020.
+- Not in the check results:
+  - the total `view_item_list` count for the period
+  - typical counts for any other weekday
+  - counts for other events on Nov 18, 2020
 
 ## Impact
-According to the tracking plan, `view_item_list` is used in product list views and in the list-to-product funnel step. Counts and funnel figures that include Nov 18, 2020 may be understated for that day. The check results do not give a number for how many events may be missing.
+According to the tracking plan, `view_item_list` is used in product list views and in the list-to-product funnel step. Product list view counts and that funnel step may be understated for Nov 18, 2020.
 
-This is rated Low because it affects a single day with a small number of events. That is unlikely to change any decision on its own. No key business number such as revenue, orders, units sold or overall conversion rate is shown to depend on this one day.
+This ticket is rated Low because the problem is a few events on a single day. The flagged day had 1 event against a typical 4, which is unlikely to change any decision on its own.
 
-The tracking plan rates this event High if it stopped arriving entirely. That rating does not apply here, because events were still received on Nov 18, 2020. The days with no data are rated in their own ticket.
+The tracking plan rates this event High if it stopped arriving entirely. That rating applies to a full stoppage, which is a different scenario from this one. The days with no rows are handled in the separate missing-day ticket.
+
+The 1 event received does not show that the data for Nov 18, 2020 is complete. Figures for this day should not be treated as confirmed.
 
 ## Suggested next steps
-- Confirm whether the low count on Nov 18, 2020 reflects real activity or events that were not recorded. Use a source outside this event's tracking if one exists.
-- Confirm how many weeks the typical count of 4 is based on. At volumes this small, a drop to 1 event may be ordinary variation rather than a tracking problem. Consider whether the 0.5 threshold is useful for this event.
-- Once the separate missing-day ticket is investigated, check whether its findings also explain Nov 18, 2020. Do not assume a shared cause until this is confirmed.
+- Find out whether the low count on Nov 18, 2020 reflects real activity or incomplete delivery. Compare it with other events recorded on the same day.
+- Review this day together with the separate missing-day ticket for `view_item_list`, given how close the dates are. Do not assume a shared cause unless one is confirmed.
+- Ask the tracking plan owner whether the plan should include a severity rating for partial drops in this event, not only for a full stoppage.
 
 ## Acceptance criteria
-- The low count on Nov 18, 2020 is either confirmed as real activity or traced to a tracking issue, and the finding is recorded on this ticket.
-- If it is a tracking issue and the data can be recovered, the corrected count for Nov 18, 2020 is recorded. If it cannot be recovered, the list-to-product funnel reporting notes that Nov 18, 2020 is incomplete.
+- The count for Nov 18, 2020 is confirmed as either a true reflection of activity or traced to a data issue.
+- If it is a data issue, the cause is documented. Any recoverable events are restored, or the day is clearly marked as incomplete in reporting.
+- Any product list view or list-to-product funnel reporting that includes Nov 18, 2020 notes the outcome of this check.

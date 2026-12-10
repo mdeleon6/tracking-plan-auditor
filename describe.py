@@ -2,7 +2,7 @@
 
 import pandas as pd
 
-from checks import find_days_without_data, split_never_seen
+from checks import find_days_without_data, period_days, split_never_seen
 
 
 def plural(count: int, noun: str) -> str:
@@ -37,6 +37,13 @@ def format_stretch(start: pd.Timestamp, end: pd.Timestamp) -> str:
     if start == end:
         return format_day(start)
     return f"{format_day(start)} to {format_day(end)}"
+
+
+def list_stretches(dates: set[str]) -> list[str]:
+    """Write a set of YYYYMMDD dates as one line per stretch, or a single line saying none."""
+    if not dates:
+        return ["- none"]
+    return [f"- {format_stretch(start, end)}" for start, end in group_consecutive_dates(dates)]
 
 
 def format_day_with_holiday(event_date: str, holidays: dict[str, str]) -> str:
@@ -90,6 +97,7 @@ def describe_missing_days(
         severity = severities.get(event_name, "not rated").capitalize()
         event_rows = daily[daily["event_name"] == event_name]
         total_events = event_rows["event_count"].astype(int).sum()
+        event_days = set(event_rows["event_date"]) & period_days(start_date, end_date)
         days_with_data = total_days - len(gaps) - len(no_data)
         stretches = group_consecutive_dates(gaps)
         lines = [
@@ -111,6 +119,8 @@ def describe_missing_days(
             )
         lines += [
             f"Events with data on {every_day}: {', '.join(complete_events) or 'none'}.",
+            "Dates with data for this event:",
+            *list_stretches(event_days),
             "Dates with no data:",
         ]
         for start, end in stretches:
@@ -306,8 +316,15 @@ def describe_coverage_shifts(
     return lines
 
 
-def describe_type_mismatches(mismatches: pd.DataFrame, uses: dict[tuple[str, str], str], period: str) -> list[str]:
-    """Write one problem per event and field that arrived with a different type than the plan sets."""
+def describe_type_mismatches(
+    mismatches: pd.DataFrame, uses: dict[tuple[str, str], str], start_date: str, end_date: str
+) -> list[str]:
+    """Write one problem per event and field that arrived with a different type than the plan sets.
+
+    Lists the days with only the wrong type and the days with none, so the ticket never has to work them out.
+    """
+    first, last = pd.to_datetime(start_date, format="%Y%m%d"), pd.to_datetime(end_date, format="%Y%m%d")
+    period = format_stretch(first, last)
     problems = []
     for (event_name, field), days in mismatches.groupby(["event_name", "field_name"]):
         planned = days["type"].iloc[0]
@@ -318,7 +335,7 @@ def describe_type_mismatches(mismatches: pd.DataFrame, uses: dict[tuple[str, str
             f"Event: {event_name}",
             f"Field: {field} (location: event_params; used in: {uses.get((event_name, field), 'not listed')})",
             f"Type set by the tracking plan: {planned}. Some values arrived as: {received}.",
-            "Days with values of the wrong type (days not listed had none):",
+            "Days with values of the wrong type:",
         ]
         dates = pd.to_datetime(days["event_date"], format="%Y%m%d")
         for start, end in group_consecutive_dates(set(days["event_date"])):
@@ -327,7 +344,13 @@ def describe_type_mismatches(mismatches: pd.DataFrame, uses: dict[tuple[str, str
             lines.append(
                 f"- {format_stretch(start, end)}: {wrong} of {plural(total, 'value')} ({round(wrong / total * 100, 1)}%)"
             )
-        mixed = days[days["wrong_type"] < days["total"]]
+        # Values of the planned type, counted directly: total also holds values with no content, which are neither type.
+        right_type = days["text_values"] if planned == "string" else days["number_values"]
+        only_wrong = set(days.loc[right_type == 0, "event_date"])
+        if only_wrong:
+            lines.append(f"Days when no value arrived as {planned}:")
+            lines.extend(list_stretches(only_wrong))
+        mixed = days[right_type > 0]
         if not mixed.empty:
             lines.append("Days when both types arrived:")
             for _, day in mixed.iterrows():
@@ -337,6 +360,10 @@ def describe_type_mismatches(mismatches: pd.DataFrame, uses: dict[tuple[str, str
         empty = int(days["empty_values"].sum())
         if empty > 0:
             lines.append(f"Values with no content on these days: {empty}.")
+        lines.append(
+            "Days in the period with no values of the wrong type (including any days the field had no values):"
+        )
+        lines.extend(list_stretches(period_days(start_date, end_date) - set(days["event_date"])))
         problems.append("\n".join(lines))
     return problems
 

@@ -329,6 +329,21 @@ def test_describes_missing_days_with_counts_and_stretches():
     assert "Severity set by the tracking plan: High." in problems[0]
 
 
+def test_missing_days_list_the_days_the_event_has_data():
+    daily = pd.DataFrame(
+        {
+            "event_date": ["20260101", "20260102", "20260103", "20260104", "20260105", "20260101", "20260104"],
+            "event_name": ["page_view"] * 5 + ["purchase"] * 2,
+            "event_count": [100, 120, 90, 80, 70, 10, 9],
+        }
+    )
+
+    problems = describe_missing_days(find_missing_days(daily), daily, {}, {}, "20260101", "20260105")
+
+    assert "Dates with data for this event:\n- Jan 1, 2026\n- Jan 4, 2026\nDates with no data:" in problems[0]
+    assert "Dates with no data:\n- Jan 2, 2026 to Jan 3, 2026\n- Jan 5, 2026" in problems[0]
+
+
 def test_describes_dates_shared_with_other_events():
     daily = pd.DataFrame(
         {
@@ -776,6 +791,8 @@ def test_describes_type_mismatches_with_stretches_and_mixed_days():
             "event_name": ["purchase"] * 3,
             "field_name": ["transaction_id"] * 3,
             "type": ["string"] * 3,
+            "text_values": [0, 0, 6],
+            "number_values": [10, 10, 4],
             "total": [10, 10, 10],
             "wrong_type": [10, 10, 4],
             "empty_values": [0, 0, 0],
@@ -783,14 +800,43 @@ def test_describes_type_mismatches_with_stretches_and_mixed_days():
     )
 
     problems = describe_type_mismatches(
-        mismatches, {("purchase", "transaction_id"): "order matching"}, "Nov 1, 2020 to Nov 3, 2020"
+        mismatches, {("purchase", "transaction_id"): "order matching"}, "20201101", "20201103"
     )
 
     assert len(problems) == 1
+    assert "Data period: Nov 1, 2020 to Nov 3, 2020." in problems[0]
     assert "Type set by the tracking plan: string. Some values arrived as: number." in problems[0]
     assert "- Nov 1, 2020 to Nov 3, 2020: 24 of 30 values (80.0%)" in problems[0]
+    assert "Days when no value arrived as string:\n- Nov 1, 2020 to Nov 2, 2020\n" in problems[0]
     assert "- Nov 3, 2020: 4 of 10 as number" in problems[0]
     assert "Values with no content" not in problems[0]
+    assert problems[0].endswith("(including any days the field had no values):\n- none")
+
+
+def test_type_mismatches_list_the_days_with_no_wrong_values_and_count_empty_values_as_neither_type():
+    mismatches = pd.DataFrame(
+        {
+            "event_date": ["20260103", "20260104"],
+            "event_name": ["add_to_cart"] * 2,
+            "field_name": ["quantity"] * 2,
+            "type": ["number"] * 2,
+            "text_values": [8, 3],
+            "number_values": [0, 5],
+            "total": [10, 8],
+            "wrong_type": [8, 3],
+            "empty_values": [2, 0],
+        }
+    )
+
+    problems = describe_type_mismatches(mismatches, {}, "20260101", "20260106")
+
+    assert "Days when no value arrived as number:\n- Jan 3, 2026\n" in problems[0]
+    assert "Days when both types arrived:\n- Jan 4, 2026: 3 of 8 as string" in problems[0]
+    assert "- Jan 3, 2026: 8 of 10" not in problems[0]
+    assert "Values with no content on these days: 2." in problems[0]
+    assert problems[0].endswith(
+        "(including any days the field had no values):\n- Jan 1, 2026 to Jan 2, 2026\n- Jan 5, 2026 to Jan 6, 2026"
+    )
 
 
 def test_field_gaps_mark_fields_that_never_appear():
