@@ -195,10 +195,13 @@ def test_duckdb_data_with_no_readable_event_dates_says_so(tmp_path):
 @pytest.mark.parametrize(
     ("project", "problem"),
     [
-        ("", r"^Enter the billing project: .* Fix it in Setup\.$"),
-        ("  ", r"^Enter the billing project: .* Fix it in Setup\.$"),
+        ("", r"^Enter the billing project: .* Fix it in Setup, or as billing_project in settings\.toml\.$"),
+        ("  ", r"^Enter the billing project: .* Fix it in Setup, or as billing_project in settings\.toml\.$"),
         # Written into settings.toml by hand with quotes inside, as happened when "" was typed into Setup.
-        ('""', r"^The billing project '\"\"' isn't a Google Cloud project ID: .* Fix it in Setup\.$"),
+        (
+            '""',
+            r"^The billing project '\"\"' isn't a Google Cloud project ID: .* Fix it in Setup, or as billing_project in settings\.toml\.$",
+        ),
     ],
 )
 def test_a_bigquery_run_without_a_valid_billing_project_says_to_fix_it(monkeypatch, project, problem):

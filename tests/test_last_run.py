@@ -350,6 +350,38 @@ def test_a_newer_run_made_with_other_inputs_is_replaced_by_this_tabs_run(plan_co
     assert new_session().session_state["drafts"] == {"events_1": "Draft events_1"}
 
 
+def keep_a_run_made_before_the_plan_changed(results: dict, events: str) -> None:
+    """Run in a session: take the fingerprint, as Run audit does, then change the plan while the run goes on."""
+    import streamlit as st
+
+    import last_run
+
+    inputs = last_run.inputs_fingerprint()
+    with open(events, "ab") as f:
+        f.write(b"\n")
+    try:
+        last_run.remember(results, inputs)
+    except OSError as error:
+        st.session_state["message"] = str(error)
+
+
+def test_a_run_out_of_date_when_it_finishes_does_not_replace_the_saved_run(plan_copy):
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    events = plan_copy / "events.csv"
+    original = events.read_bytes()
+    # Another tab's run, made with the plan as it will be once this tab's slow run finishes.
+    events.write_bytes(original + b"\n")
+    current = AppTest.from_function(keep_a_run, args=(results, "current")).run()
+    events.write_bytes(original)
+
+    page = AppTest.from_function(keep_a_run_made_before_the_plan_changed, args=(results, str(events))).run()
+
+    assert not page.exception
+    assert page.session_state["message"].startswith("the settings, tracking plan files or data changed while it ran")
+    assert "results" in page.session_state
+    assert last_run.read_saved()["run_id"] == current.session_state["run_id"]
+
+
 def test_a_newer_run_is_kept_while_the_inputs_cant_be_read(plan_copy, monkeypatch):
     results = pickle.loads(SNAPSHOT.read_bytes())
     older = AppTest.from_function(keep_a_run, args=(results, "older")).run()

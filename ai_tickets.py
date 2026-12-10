@@ -129,8 +129,12 @@ MONTH = (
     r"(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|"
     r"Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?![a-z])"
 )
-# A date like Nov 1, Nov 1, 2020, November 1 or Sept 1, with the end of a range like Nov 1-10 (hyphen or en dash).
-DATE = re.compile(rf"\b{MONTH}\.? (\d{{1,2}})(?!\d)(?:\s?[-\u2013]\s?(\d{{1,2}})(?![\d:]))?(?:,? (\d{{4}})(?![\d/-]))?")
+# A date like Nov 1, Nov 1st, Nov 1, 2020, November 1 or Sept 1, with the end of a range like Nov 1-10 (hyphen or en
+# dash).
+DATE = re.compile(
+    rf"\b{MONTH}\.? (\d{{1,2}})(?!\d)(?:st|nd|rd|th)?"
+    rf"(?:\s?[-\u2013]\s?(\d{{1,2}})(?![\d:])(?:st|nd|rd|th)?)?(?:,? (\d{{4}})(?![\d/-]))?"
+)
 # A date written day first, like 3 Nov, 3 Nov 2020 or 3rd of November.
 DAY_FIRST = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)? (?:of )?{MONTH}\.?(?:,? (\d{{4}})(?![\d/-]))?")
 # A date in numbers with its year: 2020-11-03, or 11/03/2020, which can be month or day first.

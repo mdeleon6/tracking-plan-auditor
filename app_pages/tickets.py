@@ -58,13 +58,15 @@ else:
     st.caption(f"{found} {'problem' if found == 1 else 'problems'} found by this check.")
 drafts = st.session_state.setdefault("drafts", {})
 for number, problem in enumerate(problems[check], start=1):
+    # Widgets and file names go by position; the draft itself by its problem's text (see last_run.draft_key).
     key = f"{check}_{number}"
+    draft = last_run.draft_key(check, problem)
     with st.expander(f"Problem {number}"):
         st.code(problem, language=None, wrap_lines=True)
         if DEMO:
             saved = OUTPUT_FOLDER / f"{PREFIXES[check]}{number}.md"
             if saved.exists():
-                drafts[key] = saved.read_text(encoding="utf-8")
+                drafts[draft] = saved.read_text(encoding="utf-8")
             else:
                 st.caption("No saved draft for this problem in the demo.")
         elif not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
@@ -74,7 +76,7 @@ for number, problem in enumerate(problems[check], start=1):
         elif st.button("Draft ticket", key=f"draft_{key}", icon=":material/edit_note:"):
             with st.spinner("Claude is drafting the ticket, then correcting any numbers or dates it can't support..."):
                 try:
-                    drafts[key] = draft_ticket(problem)
+                    drafts[draft] = draft_ticket(problem)
                 except (RuntimeError, OSError, anthropic.AnthropicError) as error:
                     st.error(f"No ticket drafted: {error}", icon=":material/error:")
                 else:
@@ -102,8 +104,8 @@ for number, problem in enumerate(problems[check], start=1):
                                 "to keep it, and run the audit again to keep drafts for next time.",
                                 icon=":material/warning:",
                             )
-        if key in drafts:
-            ticket = drafts[key]
+        if draft in drafts:
+            ticket = drafts[draft]
             severity = find_severity(ticket)
             unsupported = find_unsupported_numbers(ticket, problem)
             unsupported_dates = find_unsupported_dates(ticket, problem)

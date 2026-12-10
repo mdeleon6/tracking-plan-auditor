@@ -819,6 +819,31 @@ def test_a_draft_that_isnt_kept_says_so_and_points_to_its_download(monkeypatch, 
     assert any(button.label == "Download ticket" for button in page.get("download_button"))
 
 
+def test_a_saved_draft_only_shows_next_to_the_problem_it_was_written_for(monkeypatch):
+    import last_run
+    from ai_tickets import describe_all
+
+    monkeypatch.setattr(last_run, "save", lambda: True)
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    first, second = describe_all(results)["events"][:2]
+    page = AppTest.from_file(str(ROOT / "app_pages" / "tickets.py"), default_timeout=60)
+    page.session_state["results"] = results
+    # One draft filed under its problem, and one filed by position, as before drafts were filed by their problem: a
+    # newer version of the app may list the problems in another order.
+    page.session_state["drafts"] = {
+        last_run.draft_key("events", second): "# The second problem's ticket\n**Severity:** Low",
+        "events_1": "# A ticket filed by position\n**Severity:** High",
+    }
+    page = page.run()
+
+    shown = [text.value for text in page.markdown if "ticket" in text.value]
+    assert not page.exception
+    assert first != second
+    assert len(shown) == 1
+    assert "The second problem's ticket" in shown[0]
+    assert [button.key for button in page.get("download_button")] == ["download_events_2"]
+
+
 def test_a_draft_with_a_date_not_in_the_check_results_is_flagged(monkeypatch):
     import ai_tickets
     import last_run
@@ -1016,7 +1041,7 @@ def test_changing_a_setting_and_back_brings_the_saved_run_and_its_drafts_back(tm
     next(box for box in page.number_input if box.label == "Required field coverage").set_value(coverage)
     page = save_settings(page)
 
-    assert page.success[0].value == "Settings saved. The last run still matches them, so it and its drafts are kept."
+    assert page.success[0].value == "Settings saved. The last run made with them is back, with its drafts."
     assert page.session_state["drafts"] == {"events_1": "A paid draft"}
 
 

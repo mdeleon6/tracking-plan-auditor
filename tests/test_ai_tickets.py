@@ -54,6 +54,8 @@ def test_unsupported_dates_check_the_year_when_the_ticket_gives_one():
 
     assert find_unsupported_dates("January 2, 2021 and Jan 2", problem) == set()
     assert find_unsupported_dates("Jan 2, 2020", problem) == {"Jan 2, 2020"}
+    assert find_unsupported_dates("Jan 2nd, 2021 and Jan 2nd", problem) == set()
+    assert find_unsupported_dates("Jan 2nd, 2020 and Jan 1st-2nd, 2020", problem) == {"Jan 1, 2020", "Jan 2, 2020"}
 
 
 def test_severity_with_a_note_after_it_is_not_read():

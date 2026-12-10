@@ -52,8 +52,8 @@ def run_query(sql: str) -> pd.DataFrame:
     try:
         check_billing_project(billing_project)
     except ValueError as error:
-        # The audit runs from Results, so it says where to fix it.
-        raise ValueError(f"{error} Fix it in Setup.") from None
+        # The audit runs from Results or the terminal, so it names both places to fix it.
+        raise ValueError(f"{error} Fix it in Setup, or as billing_project in settings.toml.") from None
     try:
         client = bigquery.Client(project=billing_project)
         return client.query(sql).result().to_dataframe(create_bqstorage_client=False)

@@ -226,7 +226,9 @@ def save(new_run: bool = False) -> bool:
 def remember(results: dict, inputs: str | None) -> None:
     """Keep a new run, with no drafts yet, in the session and on disk, in place of any saved run.
 
-    A run whose inputs couldn't be fingerprinted is kept in the session only, and OSError says why it wasn't saved.
+    A run whose inputs couldn't be fingerprinted, or changed while it ran, is kept in the session only, and OSError
+    says why it wasn't saved. One made with inputs that have since changed is already out of date, so it must not
+    replace a saved run (e.g. another tab's) made with the inputs there are now.
     """
     # The demo's run was saved long before, so it gets no run time.
     st.session_state.update(
@@ -237,11 +239,22 @@ def remember(results: dict, inputs: str | None) -> None:
         inputs=inputs,
         run_id=uuid.uuid4().hex,
     )
+    if inputs is not None and inputs_fingerprint() != inputs:
+        raise OSError(
+            "the settings, tracking plan files or data changed while it ran, or can't be read now, so it can't be shown "
+            "as current. It is cleared when the page next reloads: run the audit again"
+        )
     if not save(new_run=True):
         raise OSError(
             "the settings or tracking plan files couldn't be read when it started, so it can't be checked against them. "
             "It is cleared when the page next reloads: run the audit again"
         )
+
+
+def draft_key(check: str, problem: str) -> str:
+    """Name a draft by its check and a hash of its problem's text, so a saved draft only ever shows next to the problem
+    it was written for, even when a newer version of the app lists the problems in another order."""
+    return f"{check}_{hashlib.sha256(problem.encode()).hexdigest()[:16]}"
 
 
 def drop_from_session() -> None:

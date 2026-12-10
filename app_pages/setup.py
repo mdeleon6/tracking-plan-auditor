@@ -368,9 +368,13 @@ if saved:
     if changed:
         # Only a change to what the run read (its data, plan folder, dates or thresholds) makes it stale; others, like
         # the billing project or the last fully listed day, keep it and its paid drafts.
+        before = st.session_state.get("run_id")
         last_run.restore()
-        if "results" in st.session_state:
+        if "results" in st.session_state and st.session_state.get("run_id") == before:
             st.success("Settings saved. The last run still matches them, so it and its drafts are kept.")
+        elif "results" in st.session_state:
+            # Restore loaded the saved run made with these settings, e.g. after changing a setting and back.
+            st.success("Settings saved. The last run made with them is back, with its drafts.")
         else:
             st.success("Settings saved. Run the audit again on the Results page.")
     else:
