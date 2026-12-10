@@ -125,10 +125,19 @@ with fields:
     st.subheader("Fields missing on the same records")
     pairs = results["co_missing"]
     shared = pairs[pairs["missing_both"] > 0]
+    if not shared.empty:
+        st.caption(
+            f"Every pair listed went missing on the same records far more often than chance allows (a hypergeometric "
+            f"test at the {settings['alpha']:g} level, corrected for the number of pairs checked). Times expected shows "
+            "how far: missing both, divided by the number expected by chance."
+        )
     show_table(
-        # Rounded here, as a format like %.1f would drop the thousands separator.
-        shared.assign(expected=shared["expected"].round(1)),
-        "No two required fields were missing on the same record.",
+        # Rounded here, as a format like %.1f would drop the thousands separator. Strongest links first; the chance
+        # itself isn't shown, as every listed pair already passed the test and most are too small to show.
+        shared.assign(expected=shared["expected"].round(1), times=shared["missing_both"] / shared["expected"])
+        .sort_values("times", ascending=False)
+        .drop(columns="chance"),
+        "No two required fields went missing on the same records more often than chance allows.",
         alt="Pairs of required fields missing on the same records",
         column_config={
             "event_name": "Event",
@@ -141,12 +150,10 @@ with fields:
                 "Records checked", help="Pairs with a products field are counted only on records with products."
             ),
             "expected": count("Expected by chance"),
-            # A number to 4 decimals, not text, so sorting by it puts the strongest evidence first.
-            "chance": st.column_config.NumberColumn(
-                "Chance",
-                format="%.4f",
-                help="How likely this many shared gaps are if the two fields went missing independently. "
-                "0.0000 means below 0.00005.",
+            "times": st.column_config.NumberColumn(
+                "Times expected",
+                format="%.1f\u00d7",
+                help="Missing both, divided by the number expected if the two fields went missing independently.",
             ),
         },
     )

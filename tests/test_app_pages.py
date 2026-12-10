@@ -146,19 +146,40 @@ def test_results_page_shows_items_fields_without_products_apart_from_never_seen_
     assert param["never_seen"] and not param["no_products"]
 
 
-def test_results_page_shows_chances_as_sortable_numbers_to_four_decimals():
+def test_results_page_shows_how_many_times_chance_each_pair_went_missing_strongest_first():
     import json
 
     results = pickle.loads(SNAPSHOT.read_bytes())
-    pairs = results["co_missing"]
-    results["co_missing"] = pairs.assign(chance=[1.1e-311, 0.0123] + [0.5] * (len(pairs) - 2))
 
     page = render_results(results)
 
     assert not page.exception
     shown = page.dataframe[1]
-    assert list(shown.value["chance"].iloc[:2]) == [1.1e-311, 0.0123]
-    assert json.loads(shown.proto.columns)["chance"]["type_config"]["format"] == "%.4f"
+    times = list(shown.value["times"])
+    assert times == sorted(times, reverse=True)
+    first = shown.value.iloc[0]
+    assert first["times"] == pytest.approx(450 / 35.576247, rel=1e-6)
+    assert "chance" not in shown.value.columns
+    assert json.loads(shown.proto.columns)["times"]["type_config"]["format"] == "%.1f\u00d7"
+    assert any(
+        caption.value.startswith("Every pair listed went missing on the same records far more often than chance")
+        and "at the 0.05 level" in caption.value
+        for caption in page.caption
+    )
+
+
+def test_results_page_says_no_pair_went_missing_together_beyond_chance_when_none_did():
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    results["co_missing"] = results["co_missing"].iloc[0:0]
+
+    page = render_results(results)
+
+    assert not page.exception
+    assert any(
+        message.value == "No two required fields went missing on the same records more often than chance allows."
+        for message in page.success
+    )
+    assert not any(caption.value.startswith("Every pair listed") for caption in page.caption)
 
 
 def test_results_page_lists_the_dates_each_event_had_no_data():
@@ -512,8 +533,8 @@ def test_results_page_shows_every_count_with_thousands_separators():
         if config.get("type_config", {}).get("type") == "number"
     }
     assert formats
-    chance = formats.pop(("chance", "Chance"))  # A probability, not a count.
-    assert chance == "%.4f"
+    times = formats.pop(("times", "Times expected"))  # A ratio, not a count.
+    assert times == "%.1f\u00d7"
     assert {fmt for fmt in formats.values()} == {"localized", "percent"}
     assert all(metric.value.replace(",", "").isdigit() for metric in page.metric)
 
