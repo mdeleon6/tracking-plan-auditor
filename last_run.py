@@ -44,6 +44,9 @@ TABS_LOCK = threading.Lock()
 INPUTS_LOCK = threading.Lock()
 # How long an audit or a save waits for that lock: far longer than a check of it takes, far shorter than an audit.
 INPUTS_WAIT_SECONDS = 1
+# How long Setup's check whether an audit is running waits: far longer than another tab's check holds the lock (a few
+# milliseconds), short enough that Setup doesn't feel slow on each click while an audit runs.
+CHECK_WAIT_SECONDS = 0.2
 # How long the GA4 export tables' last change, or BigQuery not answering, is reused before BigQuery is asked again, so
 # a click doesn't wait on BigQuery. A run's own fingerprints, taken as it starts and ends, always ask.
 DATA_CHECK_SECONDS = 60
@@ -116,8 +119,16 @@ def bigquery_data_version(saved: dict, fresh: bool) -> str:
 
 
 def inputs_fingerprint(fresh: bool = False) -> str | None:
-    """Hash the settings the run depends on (see used_settings), the four plan files and the data, or None when they
-    can't be read (the run would fail too).
+    """Return read_inputs_fingerprint, or None when the inputs can't be read (the run would fail too)."""
+    try:
+        return read_inputs_fingerprint(fresh)
+    except (ValueError, OSError):
+        return None
+
+
+def read_inputs_fingerprint(fresh: bool = False) -> str:
+    """Hash the settings the run depends on (see used_settings), the four plan files and the data. Raises ValueError or
+    OSError saying why when they can't be read, so an audit can say why it didn't start.
 
     Only the plan files the audit reads count, so other files in the folder (notes, or the ~$ lock file Excel leaves
     while a plan file is open) can't drop the run or keep it from being saved. A plan file that isn't there counts as
@@ -130,28 +141,25 @@ def inputs_fingerprint(fresh: bool = False) -> str | None:
     (see bigquery_data_version), asked again only when fresh or after DATA_CHECK_SECONDS. The demo never reads BigQuery.
     """
     digest = hashlib.sha256()
-    try:
-        saved = settings.load_settings()
-        digest.update(json.dumps(used_settings(saved), sort_keys=True).encode() + b"\0")
-        folder = plan.plan_dir()
-        for file_name in plan.PLAN_CHECKS:
-            path = folder / file_name
-            content = path.read_bytes() if path.exists() else b"missing"
-            digest.update(file_name.encode() + b"\0" + content + b"\0")
-        if saved["source"] == "bigquery" and not DEMO:
-            digest.update(b"tables\0" + bigquery_data_version(saved, fresh).encode())
-        elif saved["source"] == "duckdb":
-            database = settings.APP_FOLDER / saved["database"]
-            stat = database.stat()  # A missing database fails here, as the run would.
-            digest.update(f"database {stat.st_size} {stat.st_mtime_ns}\0".encode())
-            wal = database.with_name(database.name + ".wal")
-            if wal.exists():
-                stat = wal.stat()
-                digest.update(f"wal {stat.st_size} {stat.st_mtime_ns}".encode())
-            else:
-                digest.update(b"wal missing")
-    except (ValueError, OSError):
-        return None
+    saved = settings.load_settings()
+    digest.update(json.dumps(used_settings(saved), sort_keys=True).encode() + b"\0")
+    folder = plan.plan_dir()
+    for file_name in plan.PLAN_CHECKS:
+        path = folder / file_name
+        content = path.read_bytes() if path.exists() else b"missing"
+        digest.update(file_name.encode() + b"\0" + content + b"\0")
+    if saved["source"] == "bigquery" and not DEMO:
+        digest.update(b"tables\0" + bigquery_data_version(saved, fresh).encode())
+    elif saved["source"] == "duckdb":
+        database = settings.APP_FOLDER / saved["database"]
+        stat = database.stat()  # A missing database fails here, as the run would.
+        digest.update(f"database {stat.st_size} {stat.st_mtime_ns}\0".encode())
+        wal = database.with_name(database.name + ".wal")
+        if wal.exists():
+            stat = wal.stat()
+            digest.update(f"wal {stat.st_size} {stat.st_mtime_ns}".encode())
+        else:
+            digest.update(b"wal missing")
     return digest.hexdigest()
 
 
@@ -223,11 +231,13 @@ def has_run_time(ran_at: object) -> bool:
 
 def can_save() -> bool:
     """Whether the session holds a run that can be saved: one with every part a saved run has, a fingerprint to check
-    it against later, and a run time to tell which of two runs is newer."""
+    it against later, and a run time to tell which of two runs is newer. A run not yet confirmed (see remember) can't
+    be saved until it is."""
     return (
         all(key in st.session_state for key in KEYS)
         and st.session_state["inputs"] is not None
         and has_run_time(st.session_state["ran_at"])
+        and not st.session_state.get(UNCONFIRMED)
     )
 
 
@@ -316,10 +326,10 @@ def inputs_lock(wait: float = 0) -> Iterator[bool]:
 def audit_running() -> bool:
     """Whether an audit is running (or Setup is saving) in this or another tab, so Setup can say why it can't save.
 
-    It waits a moment (INPUTS_WAIT_SECONDS) like an audit or a save, so another tab only checking too, at the same
-    instant, is never taken for a running audit.
+    It waits a moment (CHECK_WAIT_SECONDS), so another tab only checking too, at the same instant, is never taken for a
+    running audit.
     """
-    with inputs_lock(wait=INPUTS_WAIT_SECONDS) as held:
+    with inputs_lock(wait=CHECK_WAIT_SECONDS) as held:
         return not held
 
 
@@ -345,8 +355,9 @@ def save(new_run: bool = False) -> bool:
         # Locked from read to write, so another tab's draft for the same run saved in between can't be overwritten.
         with save_lock():
             saved = runs_made_with(st.session_state["inputs"]) if new_run else [read_run(path)]
-            # This session's drafts are the newest of each.
-            st.session_state["drafts"] = drafts_of([run for run in saved if run] + [st.session_state])
+            # This session's drafts are the newest of each. Merged into the session's own dict, so a page already
+            # holding it (e.g. Tickets, mid-way through listing the problems) shows the other tab's drafts too.
+            st.session_state["drafts"].update(drafts_of([run for run in saved if run] + [st.session_state]))
             with open(partial, "wb") as f:
                 pickle.dump({key: st.session_state[key] for key in KEYS}, f)
             os.replace(partial, path)
@@ -385,15 +396,30 @@ class RunNotKeptError(Exception):
     """A run that is shown once and never kept, with why: what it read can't be checked or may be mixed."""
 
 
+class RunNotConfirmedError(Exception):
+    """A run kept on the page but not saved yet, as its inputs couldn't be checked when it ended (see remember)."""
+
+
+# Session keys: a run waiting to be confirmed (see remember), and a run set aside while its inputs can't be read (see
+# restore). Neither is saved with a run.
+UNCONFIRMED = "unconfirmed"
+SET_ASIDE = "set_aside"
+
+
 def remember(results: dict, inputs: str | None) -> None:
     """Keep a new run in the session and on disk, with any drafts already saved for its problems (see save).
 
     inputs is the fingerprint taken as the run started. A run whose inputs couldn't be fingerprinted, or changed while
     it ran (outside the app: Setup can't save during a run), raises RunNotKeptError saying why. It stays in the session
     with no fingerprint, so it is shown this once but never saved, and the next page load drops it (see restore): one
-    whose inputs changed may have read some old and some new, so it must never come back as a run made with either. Raises
-    OSError when the run can't be saved right now (e.g. another tab holds the lock); it stays current in the session,
-    and saving a draft saves it.
+    whose inputs changed may have read some old and some new, so it must never come back as a run made with either.
+
+    When the inputs can't be read as it ends (e.g. BigQuery doesn't answer), nothing says they changed, so the paid run
+    isn't thrown away: it stays on the page, unconfirmed and unsaved, and RunNotConfirmedError says so. A later page
+    load that reads the inputs saves it if they still match (the same check, made later), or drops it if they don't.
+
+    Raises OSError when the run can't be saved right now (e.g. another tab holds the lock); it stays current in the
+    session, and saving a draft saves it.
     """
     # The demo's run was saved long before, so it gets no run time.
     st.session_state.update(
@@ -404,9 +430,18 @@ def remember(results: dict, inputs: str | None) -> None:
         inputs=inputs,
         run_id=uuid.uuid4().hex,
     )
+    st.session_state.pop(UNCONFIRMED, None)
+    st.session_state.pop(SET_ASIDE, None)  # A run set aside earlier is older than this one.
     if inputs is None:
         raise RunNotKeptError("the settings, tracking plan files or data couldn't be read when it started")
-    if inputs_fingerprint(fresh=True) != inputs:
+    try:
+        ended = read_inputs_fingerprint(fresh=True)
+    except (ValueError, OSError) as error:
+        st.session_state[UNCONFIRMED] = True
+        raise RunNotConfirmedError(
+            f"the settings, tracking plan files or data couldn't be checked as it ended ({error})"
+        ) from error
+    if ended != inputs:
         st.session_state["inputs"] = None
         raise RunNotKeptError(
             "the settings, tracking plan files or data changed while it ran, or can't be read now, so its results may "
@@ -423,8 +458,16 @@ def draft_key(check: str, problem: str) -> str:
 
 def drop_from_session() -> None:
     """Drop the run and drafts from this session only. The run keeps its file, so it comes back if it matches again."""
-    for key in KEYS:
+    for key in (*KEYS, UNCONFIRMED):
         st.session_state.pop(key, None)
+
+
+def confirm() -> None:
+    """Save a run kept unconfirmed (see remember), now that its inputs were read and still match. A save that fails
+    leaves it current and unsaved, as after any failed save: drafting a ticket saves it."""
+    if st.session_state.pop(UNCONFIRMED, False):
+        with contextlib.suppress(OSError):
+            save(new_run=True)
 
 
 def restore() -> None:
@@ -434,23 +477,39 @@ def restore() -> None:
     then failed) is dropped from the session. A session without a run then loads the newest saved run made with the
     inputs there are now, if there is one, so changing them back (e.g. switching the source and back) brings a run and
     its paid drafts back. It comes with the drafts of any older run made with them, e.g. one drafted in another tab.
-    An unreadable run file is deleted. While the inputs can't be read (the run would fail too), the session's run
-    can't be checked, so it is dropped from the session and nothing is loaded; its file stays, and it comes back once
-    they can be read. A session's run with no fingerprint (its inputs couldn't be read when it ran, or changed while it
-    ran) can't be checked either, and isn't saved, so it is dropped on the next page load.
+    An unreadable run file is deleted. A run kept unconfirmed (see remember) is saved once its inputs are read and
+    still match.
+
+    While the inputs can't be read (the run would fail too), the session's run can't be checked, so it isn't shown:
+    it is set aside in the session, not dropped, as it may not be saved (a failed save, or not yet confirmed), and it
+    comes back once they can be read and still match. Saved runs come back then too. A session's run with no
+    fingerprint (its inputs couldn't be read when it ran, or changed while it ran) can't ever be checked, and isn't
+    saved, so it is dropped on the next page load.
     """
     if DEMO:
         return
-    if "results" not in st.session_state and not has_saved_runs():
+    if not runs_to_match():
         return  # Nothing to check or load, so the data isn't asked about (for BigQuery, a query a page would wait on).
     inputs = inputs_fingerprint()
-    if "results" in st.session_state:
-        if inputs is not None and st.session_state.get("inputs") == inputs:
-            return
-        # Made with other inputs, or with inputs that couldn't be read when it ran or can't be read now, so it can't be
-        # shown as current.
+    if inputs is None:
+        if st.session_state.get("inputs") is not None:
+            st.session_state[SET_ASIDE] = {
+                key: st.session_state[key] for key in (*KEYS, UNCONFIRMED) if key in st.session_state
+            }
         drop_from_session()
-    if inputs is None or not RUNS.is_dir():
+        return
+    set_aside = st.session_state.pop(SET_ASIDE, None)
+    if "results" in st.session_state:
+        if st.session_state.get("inputs") == inputs:
+            confirm()
+            return
+        # Made with other inputs, or with inputs that couldn't be read when it ran, so it can't be shown as current.
+        drop_from_session()
+    if set_aside is not None and set_aside["inputs"] == inputs:
+        st.session_state.update(set_aside)
+        confirm()
+        return
+    if not RUNS.is_dir():
         return
     try:
         # Read, checked and, if broken, deleted under the lock, so a run another tab saves meanwhile can't be the one
@@ -465,6 +524,11 @@ def restore() -> None:
 def has_saved_runs() -> bool:
     """Whether any run is saved, so a page with no current run can say none matches, rather than that none was run."""
     return RUNS.is_dir() and any(RUNS.glob("*.pkl"))
+
+
+def runs_to_match() -> bool:
+    """Whether any run could be shown once it matches the inputs: the session's, one set aside, or a saved one."""
+    return "results" in st.session_state or SET_ASIDE in st.session_state or has_saved_runs()
 
 
 def describe_run_time() -> str | None:

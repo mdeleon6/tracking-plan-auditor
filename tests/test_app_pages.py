@@ -779,22 +779,27 @@ def test_uploading_a_plan_file_the_folder_already_holds_keeps_the_run(tmp_path, 
     assert saved.read_bytes() == b"a saved run"
 
 
-def test_a_run_that_cant_be_fingerprinted_is_shown_but_not_saved(monkeypatch):
+def test_an_audit_whose_inputs_cant_be_checked_doesnt_run_and_says_why(monkeypatch):
+    # Requirement: a run whose settings, plan files or data can't be checked as it starts could never be kept, so its
+    # paid queries aren't run, and the page gives the actual reason.
     import last_run
     import run_checks
 
-    monkeypatch.setattr(run_checks, "run_all_checks", lambda: pickle.loads(SNAPSHOT.read_bytes()))
-    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda fresh=False: None)
+    def unreadable(fresh=False):
+        raise ValueError("BigQuery could not run the query: Access Denied: Dataset p:d.")
+
+    monkeypatch.setattr(run_checks, "run_all_checks", lambda: pytest.fail("the paid queries ran"))
+    monkeypatch.setattr(last_run, "read_inputs_fingerprint", unreadable)
     page = AppTest.from_file(str(ROOT / "app_pages" / "results.py"), default_timeout=60).run()
 
     page = next(button for button in page.button if button.label == "Run audit").click().run()
 
     assert not page.exception
-    assert page.warning[0].value == (
-        "This run isn't kept: the settings, tracking plan files or data couldn't be read when it started. Its results "
-        "are shown below until your next click. Run the audit again."
+    assert page.error[0].value == (
+        "The audit didn't start, as the settings, tracking plan files or data it reads couldn't be checked, so its "
+        "results couldn't be kept: BigQuery could not run the query: Access Denied: Dataset p:d."
     )
-    assert "Required fields below 99%" in [heading.value for heading in page.subheader]
+    assert "results" not in page.session_state
     assert not list(last_run.RUNS.glob("*.pkl"))
 
 
@@ -1357,3 +1362,54 @@ def test_putting_back_a_plan_file_says_the_run_made_with_it_is_back(tmp_path, mo
     assert not page.exception
     assert page.success[0].value == "calendar.csv replaced. The last run made with this plan is back, with its drafts."
     assert page.session_state["drafts"] == {"events_1": "A paid draft"}
+
+
+def spinner_stopped_on_close(monkeypatch) -> None:
+    """Make the spinner's closing stop the script, as Streamlit does when the user clicks while the checks run."""
+    import contextlib
+
+    import streamlit
+
+    @contextlib.contextmanager
+    def stopped_on_close(*args, **kwargs):
+        yield
+        raise RuntimeError("a click stopped the script")
+
+    monkeypatch.setattr(streamlit, "spinner", stopped_on_close)
+
+
+def test_a_click_while_the_checks_run_never_loses_the_finished_run(monkeypatch):
+    # Requirement: the paid results are kept, in the session and on disk, even when a click stops the page as the
+    # checks finish.
+    import last_run
+    import run_checks
+
+    monkeypatch.setattr(run_checks, "run_all_checks", lambda: pickle.loads(SNAPSHOT.read_bytes()))
+    spinner_stopped_on_close(monkeypatch)
+    page = AppTest.from_file(str(ROOT / "app_pages" / "results.py"), default_timeout=60).run()
+
+    page = next(button for button in page.button if button.label == "Run audit").click().run()
+
+    assert "results" in page.session_state
+    assert len(list(last_run.RUNS.glob("*.pkl"))) == 1
+
+
+def test_what_keeping_a_run_said_shows_on_the_page_after_a_click_stopped_it(monkeypatch):
+    # Requirement: what keeping the run said (e.g. it couldn't be saved) isn't lost with the stopped page: the next one
+    # shows it.
+    import last_run
+    import run_checks
+
+    def busy(new_run=False):
+        raise OSError("another tab is saving")
+
+    monkeypatch.setattr(run_checks, "run_all_checks", lambda: pickle.loads(SNAPSHOT.read_bytes()))
+    monkeypatch.setattr(last_run, "save", busy)
+    spinner_stopped_on_close(monkeypatch)
+    page = AppTest.from_file(str(ROOT / "app_pages" / "results.py"), default_timeout=60).run()
+    page = next(button for button in page.button if button.label == "Run audit").click().run()
+
+    page = page.run()
+
+    assert not page.exception
+    assert page.warning[0].value.startswith("This run couldn't be saved for next time: another tab is saving.")

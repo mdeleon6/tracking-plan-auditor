@@ -132,6 +132,7 @@ def test_unknown_source_stops_with_a_clear_message():
         ("duckdb_end_date = 20260331", "duckdb_end_date in settings.toml must be a date written YYYYMMDD in quotes"),
         ('duckdb_end_date = "2026-03-31"', "not '2026-03-31'"),
         ('duckdb_end_date = "20260231"', "not '20260231'"),
+        ('duckdb_end_date = "202603 1"', "not '202603 1'"),  # Python's date reading would take the space.
         ('duckdb_end_date = "20251231"', "duckdb_start_date in settings.toml is after duckdb_end_date"),
     ],
 )

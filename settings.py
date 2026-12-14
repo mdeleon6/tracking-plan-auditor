@@ -1,5 +1,6 @@
 """Read and write settings.toml, which says where the auditor reads data from. No BigQuery here, so any module can use it."""
 
+import re
 import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -200,7 +201,8 @@ def check_dates(values: dict, written: set[str]) -> None:
         for key in (start_key, end_key):
             value = values[key]
             try:
-                if not (isinstance(value, str) and len(value) == 8):
+                # Eight digits, checked before strptime, which would also take a space before a one-digit day.
+                if not (isinstance(value, str) and re.fullmatch(r"[0-9]{8}", value)):
                     raise ValueError
                 datetime.strptime(value, "%Y%m%d")
             except ValueError:

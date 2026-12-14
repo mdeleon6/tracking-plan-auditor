@@ -1,5 +1,7 @@
 """Show the results of every check."""
 
+import contextlib
+
 import pandas as pd
 import streamlit as st
 
@@ -11,6 +13,8 @@ from settings import SOURCES, load_settings, run_settings
 
 # The Event shown for days when no event arrived at all.
 NO_EVENTS = "No events at all"
+# What keeping the last run did, shown by the page that follows it: the one it ran in, or the one a click made then.
+NOTICE = "audit_notice"
 
 
 def load_results() -> dict:
@@ -21,9 +25,34 @@ def load_results() -> dict:
     """
     if DEMO:
         return load_snapshot()
-    source = SOURCES[load_settings()["source"]]
-    with st.spinner(f"Running the checks in {source}..."):
-        return run_all_checks()
+    return run_all_checks()
+
+
+def checks_spinner() -> contextlib.AbstractContextManager:
+    """Say the checks are running, in the source they read; the demo's saved run loads at once, so it says nothing."""
+    if DEMO:
+        return contextlib.nullcontext()
+    return st.spinner(f"Running the checks in {SOURCES[load_settings()['source']]}...")
+
+
+def keep(results: dict, inputs: str) -> str | None:
+    """Keep a finished run (see last_run.remember), returning what to say about how it was kept, or None."""
+    try:
+        # Only the fingerprint taken before the run is the one it was made from: one taken after could include
+        # edits made during it.
+        last_run.remember(results, inputs)
+    except last_run.RunNotKeptError as error:
+        return f"This run isn't kept: {error}. Its results are shown below until your next click. Run the audit again."
+    except last_run.RunNotConfirmedError as error:
+        return (
+            f"This run isn't saved yet: {error}. It stays on this page, and is saved once they can be checked and still "
+            "match."
+        )
+    except OSError as error:
+        return (
+            f"This run couldn't be saved for next time: {error}. It stays on this page, and drafting a ticket saves it."
+        )
+    return None
 
 
 def count(label: str, **options) -> st.column_config.NumberColumn:
@@ -52,33 +81,30 @@ if DEMO:
 def run_audit() -> None:
     """Run every check and keep the run, saying what was and wasn't kept. The caller holds the inputs lock."""
     # The fingerprint is taken before the run, so edits made outside the app while it runs make it stale, not current.
-    inputs = last_run.inputs_fingerprint(fresh=True)
+    # A run whose inputs can't be read could never be kept, so its paid queries aren't run.
     try:
-        results = load_results()
+        inputs = last_run.read_inputs_fingerprint(fresh=True)
+    except (ValueError, OSError) as error:
+        st.error(
+            f"The audit didn't start, as the settings, tracking plan files or data it reads couldn't be checked, so its "
+            f"results couldn't be kept: {error}",
+            icon=":material/error:",
+        )
+        return
+    try:
+        with checks_spinner():
+            results = load_results()
+            # Kept before the spinner closes: a click while the checks run stops this script at its next change to the
+            # page, which the spinner closing is, and the paid results would be lost.
+            st.session_state[NOTICE] = keep(results, inputs)
     except (ValueError, OSError) as error:
         # The last run that worked, and its paid drafts, are kept when it was made with the same settings, plan files
-        # and data: a failed run (e.g. a network error) changes nothing. Otherwise the run no longer matches them.
-        # When they can't be read (inputs is None), nothing shows the run still matches, so it is dropped too; a saved
-        # copy stays on disk and comes back once they can be read and match.
-        if inputs is None or st.session_state.get("inputs") != inputs:
+        # and data: a failed run (e.g. a network error) changes nothing. Otherwise the run no longer matches them; a
+        # saved copy stays on disk and comes back once they match.
+        if st.session_state.get("inputs") != inputs:
             last_run.drop_from_session()
         kept = " The results below are from the last run that worked." if "results" in st.session_state else ""
         st.error(f"{error}{kept}", icon=":material/error:")
-        return
-    try:
-        # Only the fingerprint taken before the run is the one it was made from: one taken after could include
-        # edits made during it.
-        last_run.remember(results, inputs)
-    except last_run.RunNotKeptError as error:
-        st.warning(
-            f"This run isn't kept: {error}. Its results are shown below until your next click. Run the audit again.",
-            icon=":material/warning:",
-        )
-    except OSError as error:
-        st.warning(
-            f"This run couldn't be saved for next time: {error}. It stays on this page, and drafting a ticket saves it.",
-            icon=":material/warning:",
-        )
 
 
 def audit_with_inputs_locked() -> None:
@@ -100,9 +126,11 @@ if st.button("Run audit", type="primary", icon=":material/play_arrow:"):
         run_audit()  # The demo's settings and plan are read-only, so nothing can change them during a run.
     else:
         audit_with_inputs_locked()
+if notice := st.session_state.pop(NOTICE, None):
+    st.warning(notice, icon=":material/warning:")
 
 if "results" not in st.session_state:
-    if last_run.has_saved_runs() and last_run.inputs_fingerprint() is None:
+    if last_run.runs_to_match() and last_run.inputs_fingerprint() is None:
         # Reused from the page load's check, so this asks BigQuery nothing more.
         st.warning(
             "The settings, tracking plan files or data can't be read right now (e.g. BigQuery isn't answering), so the "

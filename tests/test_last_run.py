@@ -874,20 +874,23 @@ def test_two_tabs_checking_at_the_same_instant_never_see_a_running_audit():
     # was checking the lock at the same instant.
     import threading
 
-    inside, release = threading.Event(), threading.Event()
+    stop = threading.Event()
+    other_tab = []
 
-    def check():
-        with last_run.inputs_lock():
-            inside.set()
-            release.wait(5)
+    def keep_checking():
+        while not stop.is_set():
+            other_tab.append(last_run.audit_running())
 
-    checker = threading.Thread(target=check)
+    checker = threading.Thread(target=keep_checking)
     checker.start()
-    assert inside.wait(5)
-    threading.Timer(0.2, release.set).start()
+    try:
+        seen = [last_run.audit_running() for _ in range(50)]
+    finally:
+        stop.set()
+        checker.join(5)
 
-    assert not last_run.audit_running()
-    checker.join(5)
+    assert other_tab  # The other tab was checking meanwhile.
+    assert not any(seen) and not any(other_tab)
 
 
 def test_a_page_load_with_no_run_to_check_or_load_never_asks_about_the_data(monkeypatch):
@@ -926,3 +929,127 @@ def test_an_app_folder_that_cant_be_written_still_lets_one_audit_run_at_a_time(t
         assert last_run.audit_running()
 
     assert not last_run.audit_running()
+
+
+def keep_a_run_and_then_restore(results: dict) -> None:
+    """Run in a session: keep a run, as Run audit does, noting what remember said; on each later page load, restore."""
+    import streamlit as st
+
+    import last_run
+
+    if "said" in st.session_state:
+        last_run.restore()
+        return
+    st.session_state["said"] = None
+    try:
+        last_run.remember(results, last_run.inputs_fingerprint(fresh=True))
+    except (OSError, last_run.RunNotKeptError, last_run.RunNotConfirmedError) as error:
+        st.session_state["said"] = str(error)
+    st.session_state["saved_while_unconfirmed"] = last_run.save()
+
+
+def test_an_unsaved_run_comes_back_after_its_inputs_could_not_be_read_for_a_moment(plan_copy, monkeypatch):
+    # Requirement: a run only on the page (its save failed) is hidden while its inputs can't be read, never lost: it is
+    # back, with its drafts, once they can be read and still match.
+    def busy(new_run=False):
+        raise OSError("another tab is saving")
+
+    monkeypatch.setattr(last_run, "save", busy)
+    page = AppTest.from_function(keep_a_run_and_then_restore, args=(pickle.loads(SNAPSHOT.read_bytes()),))
+    page = page.run()
+    assert "results" in page.session_state
+    run_id = page.session_state["run_id"]
+
+    fingerprint = last_run.inputs_fingerprint
+    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda fresh=False: None)  # E.g. events.csv open in Excel.
+    page = page.run()
+
+    assert not page.exception
+    assert "results" not in page.session_state  # Not shown, as it can't be checked.
+
+    monkeypatch.setattr(last_run, "inputs_fingerprint", fingerprint)
+    page = page.run()
+
+    assert not page.exception
+    assert page.session_state["run_id"] == run_id
+    assert not saved_runs()
+
+
+def fingerprints_in_turn(answers: list) -> callable:
+    """A stand-in for read_inputs_fingerprint giving each answer in turn: a fingerprint, or an error to raise."""
+    answers = iter(answers)
+
+    def read(fresh=False):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return read
+
+
+def test_a_run_whose_inputs_cant_be_checked_as_it_ends_is_kept_and_saved_once_they_still_match(plan_copy, monkeypatch):
+    # Requirement: a paid run isn't thrown away because its inputs couldn't be read as it ended (nothing says they
+    # changed): it stays on the page, unsaved, and is saved once a page load reads them and they still match.
+    unreachable = ValueError("BigQuery could not be reached: no answer in time.")
+    monkeypatch.setattr(last_run, "read_inputs_fingerprint", fingerprints_in_turn(["start", unreachable, "start"]))
+    page = AppTest.from_function(keep_a_run_and_then_restore, args=(pickle.loads(SNAPSHOT.read_bytes()),)).run()
+
+    assert not page.exception
+    assert page.session_state["said"] == (
+        "the settings, tracking plan files or data couldn't be checked as it ended (BigQuery could not be reached: no "
+        "answer in time.)"
+    )
+    assert "results" in page.session_state
+    assert page.session_state["saved_while_unconfirmed"] is False  # E.g. a draft doesn't save it before it's confirmed.
+    assert not saved_runs()
+
+    page = page.run()
+
+    assert not page.exception
+    assert "results" in page.session_state
+    assert [run["run_id"] for run in saved_runs()] == [page.session_state["run_id"]]
+
+
+def test_a_run_whose_inputs_cant_be_checked_as_it_ends_is_dropped_if_they_turn_out_changed(plan_copy, monkeypatch):
+    # Requirement: a run whose inputs may have changed while it ran is never kept as a run made with either.
+    unreachable = ValueError("BigQuery could not be reached: no answer in time.")
+    answers = ["start", unreachable, "changed"]
+    monkeypatch.setattr(last_run, "read_inputs_fingerprint", fingerprints_in_turn(answers))
+    page = AppTest.from_function(keep_a_run_and_then_restore, args=(pickle.loads(SNAPSHOT.read_bytes()),)).run()
+
+    page = page.run()
+
+    assert not page.exception
+    assert "results" not in page.session_state
+    assert not saved_runs()
+
+
+def draft_and_save_on_the_page_dict(key: str) -> None:
+    """Run in a session: add a draft and save, as Draft ticket does, noting which drafts the page's own dict holds."""
+    import streamlit as st
+
+    import last_run
+
+    page_drafts = st.session_state["drafts"]  # As Tickets holds it while it lists the problems.
+    page_drafts[key] = f"Draft {key}"
+    last_run.save()
+    st.session_state["page_sees"] = sorted(page_drafts)
+
+
+def test_a_page_sees_another_tabs_drafts_as_soon_as_it_saves(plan_copy):
+    # Requirement: once a save merges in the drafts another tab saved for the same run, the page shows them at once,
+    # not only after the next click.
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    assert not AppTest.from_function(keep_a_run, args=(results, "run")).run().exception
+    first, second = new_session(), new_session()
+    other_tab = AppTest.from_function(draft_and_save, args=("events_1",))
+    for name in last_run.KEYS:
+        other_tab.session_state[name] = first.session_state[name]
+    assert other_tab.run().session_state["kept"] is True
+
+    this_tab = AppTest.from_function(draft_and_save_on_the_page_dict, args=("events_2",))
+    for name in last_run.KEYS:
+        this_tab.session_state[name] = second.session_state[name]
+
+    assert this_tab.run().session_state["page_sees"] == ["events_1", "events_2"]
