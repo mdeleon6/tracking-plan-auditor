@@ -229,14 +229,23 @@ def test_the_last_complete_day_is_that_many_days_before_today():
     assert settings.latest_end_date(365) == date.today() - timedelta(days=365)
 
 
-def test_dates_ending_after_the_last_fully_listed_day_still_load(tmp_path, monkeypatch):
-    # Every page, Setup included, reads the settings, so Setup must still open to move the dates back.
+@pytest.mark.parametrize(
+    ("line", "late_line", "key"),
+    [
+        # The saved source's: every page, Setup included, reads the settings, so Setup must still open to move them back.
+        ('bigquery_end_date = "20210131"', 'bigquery_end_date = "29991231"', "end_date"),
+        # The other source's: Setup shows only the picked source's dates, so the other's can't block loading.
+        ('duckdb_end_date = "20260331"', 'duckdb_end_date = "29991231"', "duckdb_end_date"),
+    ],
+    ids=["saved source", "other source"],
+)
+def test_dates_ending_after_the_last_fully_listed_day_still_load(tmp_path, monkeypatch, line, late_line, key):
     late = tmp_path / "settings.toml"
     text = settings.SETTINGS_PATH.read_text(encoding="utf-8")
-    late.write_text(text.replace('bigquery_end_date = "20210131"', 'bigquery_end_date = "29991231"'), encoding="utf-8")
+    late.write_text(text.replace(line, late_line), encoding="utf-8")
     monkeypatch.setattr(settings, "SETTINGS_PATH", late)
 
-    assert settings.load_settings()["end_date"] == "29991231"
+    assert settings.load_settings()[key] == "29991231"
 
 
 def test_saving_dates_that_end_after_the_last_fully_listed_day_stops_with_a_clear_message():
@@ -259,16 +268,6 @@ def test_an_older_settings_file_whose_end_date_is_still_loading_opens():
     values = settings.checked_settings({"source": "duckdb", "start_date": "20260101", "end_date": yesterday})
 
     assert values["duckdb_end_date"] == yesterday
-
-
-def test_the_other_sources_end_date_may_be_within_the_loading_days(tmp_path, monkeypatch):
-    # Setup shows only the picked source's dates, so the other's can't block loading or saving.
-    other = tmp_path / "settings.toml"
-    text = settings.SETTINGS_PATH.read_text(encoding="utf-8")
-    other.write_text(text.replace('duckdb_end_date = "20260331"', 'duckdb_end_date = "29991231"'), encoding="utf-8")
-    monkeypatch.setattr(settings, "SETTINGS_PATH", other)
-
-    assert settings.load_settings()["duckdb_end_date"] == "29991231"
 
 
 def test_a_plain_name_is_only_given_to_the_saved_sources_settings():

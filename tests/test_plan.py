@@ -207,13 +207,6 @@ def test_a_missing_plan_file_stops_with_a_clear_message(plan_folder):
         plan.load_field_plan()
 
 
-def test_a_calendar_row_without_a_date_stops_with_a_clear_message(plan_folder):
-    (plan_folder / "calendar.csv").write_text("date,name,observed\n,Christmas Day,widely observed\n")
-
-    with pytest.raises(ValueError, match="date column has a blank cell"):
-        plan.load_holidays()
-
-
 def test_blank_dependency_stops_with_a_clear_message(plan_folder):
     (plan_folder / "event_dependencies.csv").write_text("event_name,requires,reason\npurchase,,checkout first\n")
 

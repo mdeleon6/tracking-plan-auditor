@@ -1,5 +1,9 @@
 """Choose the data source and tracking plan to audit."""
 
+import contextlib
+import os
+import time
+import uuid
 from datetime import date, datetime
 from pathlib import Path
 
@@ -56,17 +60,36 @@ def holds(path: Path, content: str | bytes) -> bool:
         return False
 
 
+def replace_when_free(source: Path, target: Path) -> None:
+    """Swap source in for target. On Windows a file another tab is reading for a moment (every page reads
+    settings.toml) can't be replaced, so it is tried again for up to a second; a file held longer, e.g. open in Excel,
+    raises PermissionError."""
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 def save_file(path: Path, content: str | bytes) -> None:
     """Save text (with this system's line endings, as before) or an upload's bytes as written.
 
-    A failed save (e.g. the file is open in Excel, which locks it on Windows, or its folder was deleted) is explained
-    in the error.
+    Written to a file of its own next to it, then swapped in in one step, so another tab reading it meanwhile (every
+    page reads settings.toml) gets the old file or the new one, never half of one. A failed save (e.g. the file is
+    open in Excel, which locks it on Windows, or its folder was deleted) leaves the file as it was and is explained in
+    the error.
     """
+    partial = path.with_name(f".{path.name}.{uuid.uuid4().hex}.new")
     try:
         if isinstance(content, str):
-            path.write_text(content, encoding="utf-8")
+            partial.write_text(content, encoding="utf-8")
         else:
-            path.write_bytes(content)
+            partial.write_bytes(content)
+        replace_when_free(partial, path)
     except FileNotFoundError as error:
         # Only a plan file's folder can be swapped for another in Setup; settings.toml lives in the app folder.
         fix = (
@@ -77,6 +100,22 @@ def save_file(path: Path, content: str | bytes) -> None:
         raise OSError(f"{path.name} couldn't be saved: the folder {path.parent} no longer exists. {fix}") from error
     except OSError as error:
         raise OSError(f"{path.name} couldn't be saved: {error}. Close it in other programs and try again.") from error
+    finally:
+        # Gone once swapped in; left only by a failed save.
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
+
+
+def save_unless_running(path: Path, content: str | bytes) -> None:
+    """Save the file (see save_file) holding the inputs lock, so it is never changed while an audit reads it. Raises
+    OSError saying so when an audit is running, in this or another tab."""
+    with last_run.inputs_lock(wait=last_run.INPUTS_WAIT_SECONDS) as held:
+        if not held:
+            raise OSError(
+                f"{path.name} can't be saved while an audit is running, as the audit is reading it. Save it once the "
+                "audit finishes."
+            )
+        save_file(path, content)
 
 
 def folder_conflict(folder: Path, file_name: str, uploaded: pd.DataFrame) -> str | None:
@@ -169,6 +208,15 @@ except OSError as error:
         icon=":material/error:",
     )
     st.stop()
+
+# Saving is checked again when Save is pressed, as an audit may start after this page was shown.
+running = not DEMO and last_run.audit_running()
+if running:
+    st.info(
+        "An audit is running, so settings and the tracking plan can't be changed until it finishes. Reload this page "
+        "once it has.",
+        icon=":material/lock:",
+    )
 
 st.subheader("Data source")
 # Outside the form, so choosing a source shows its own fields straight away.
@@ -315,7 +363,7 @@ with st.form("settings"):
             value=float(settings["repeated_count_share"]),
             help="Flag an event when at least this share of its records carry the same product count above 1.",
         )
-    saved = st.form_submit_button("Save settings", type="primary", icon=":material/save:", disabled=DEMO)
+    saved = st.form_submit_button("Save settings", type="primary", icon=":material/save:", disabled=DEMO or running)
 
 
 if saved:
@@ -361,7 +409,7 @@ if saved:
         # Saving the same settings again changes nothing, so the last run and its paid drafts are kept.
         changed = not holds(SETTINGS_PATH, new_settings)
         if changed:
-            save_file(SETTINGS_PATH, new_settings)
+            save_unless_running(SETTINGS_PATH, new_settings)
     except (ValueError, OSError) as error:
         st.error(str(error), icon=":material/error:")
         st.stop()
@@ -437,13 +485,13 @@ for tab, file_name in zip(tabs, plan_files.values(), strict=True):
                     icon=":material/warning:",
                 )
             if not problem and st.button(
-                f"Use the uploaded {file_name}", type="primary", key=f"use_{box}_{round_number}"
+                f"Use the uploaded {file_name}", type="primary", key=f"use_{box}_{round_number}", disabled=running
             ):
                 content = upload.getvalue()
                 unchanged = holds(path, content)
                 try:
                     if not unchanged:
-                        save_file(path, content)
+                        save_unless_running(path, content)
                 except OSError as error:
                     st.error(str(error), icon=":material/error:")
                 else:

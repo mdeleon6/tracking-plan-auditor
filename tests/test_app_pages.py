@@ -629,7 +629,7 @@ def test_a_failed_run_drops_a_last_run_it_cant_compare_with_unreadable_settings(
 
     # Neither the session's run nor the settings now can be fingerprinted, so None would equal None.
     page = results_page_with_a_run_that_will_fail(monkeypatch, None)
-    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda: None)
+    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda fresh=False: None)
 
     page = next(button for button in page.button if button.label == "Run audit").click().run()
 
@@ -782,14 +782,15 @@ def test_a_run_that_cant_be_fingerprinted_is_shown_but_not_saved(monkeypatch):
     import run_checks
 
     monkeypatch.setattr(run_checks, "run_all_checks", lambda: pickle.loads(SNAPSHOT.read_bytes()))
-    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda: None)
+    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda fresh=False: None)
     page = AppTest.from_file(str(ROOT / "app_pages" / "results.py"), default_timeout=60).run()
 
     page = next(button for button in page.button if button.label == "Run audit").click().run()
 
     assert not page.exception
-    assert page.warning[0].value.startswith(
-        "This run couldn't be kept for next time: the settings or tracking plan files couldn't be read"
+    assert page.warning[0].value == (
+        "This run isn't kept: the settings or tracking plan files couldn't be read when it started. Its results are "
+        "shown below until your next click. Run the audit again."
     )
     assert "Required fields below 99%" in [heading.value for heading in page.subheader]
     assert not list(last_run.RUNS.glob("*.pkl"))
@@ -1008,7 +1009,7 @@ def test_saving_while_the_inputs_cant_be_read_doesnt_say_the_run_is_kept(tmp_pat
 
     page, _ = setup_page_with_a_matching_run(tmp_path, monkeypatch)
     # E.g. the DuckDB file is missing, so the run can't be checked against the new settings.
-    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda: None)
+    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda fresh=False: None)
     next(box for box in page.number_input if box.label == "Required field coverage").set_value(0.9)
 
     page = save_settings(page)
@@ -1079,3 +1080,219 @@ def test_setup_opens_when_the_saved_dates_end_after_the_last_fully_listed_day(tm
     assert not page.error
     assert page.date_input[0].value == (date(2020, 11, 1), date.today() - timedelta(days=4))
     assert "so they are moved back to end by it." in page.info[0].value
+
+
+def test_setup_says_settings_are_locked_and_disables_saving_while_an_audit_runs(tmp_path, monkeypatch):
+    # Requirement: while an audit runs, Setup says settings can't be changed, and Save can't be pressed.
+    import last_run
+
+    with last_run.inputs_lock():  # An audit is running in another tab.
+        page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
+
+    assert not page.exception
+    assert page.info[0].value.startswith("An audit is running, so settings and the tracking plan can't be changed")
+    assert next(button for button in page.button if button.label == "Save settings").disabled
+
+
+def test_pressing_save_after_an_audit_started_saves_nothing_and_says_why(tmp_path, monkeypatch):
+    # Requirement: settings are never changed while an audit reads them, even when the audit started after Setup
+    # was shown, and Setup says why.
+    import last_run
+
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    before = copy.read_text(encoding="utf-8")
+    change_billing_project(page)
+
+    with last_run.inputs_lock():
+        page = save_settings(page)
+
+    assert not page.exception
+    assert page.info[0].value.startswith("An audit is running, so settings and the tracking plan can't be changed")
+    assert copy.read_text(encoding="utf-8") == before
+
+
+def test_setup_refuses_settings_when_an_audit_starts_just_after_it_checked(tmp_path, monkeypatch):
+    # Requirement: even an audit starting between Setup's check and the save (a split second) can't have its settings
+    # changed: the save itself holds the lock, and says why it couldn't.
+    import last_run
+
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    before = copy.read_text(encoding="utf-8")
+    change_billing_project(page)
+    monkeypatch.setattr(last_run, "audit_running", lambda: False)  # Checked before the audit started.
+
+    with last_run.inputs_lock():
+        page = save_settings(page)
+
+    assert not page.exception
+    assert page.error[0].value.startswith("settings.toml can't be saved while an audit is running")
+    assert copy.read_text(encoding="utf-8") == before
+
+
+def test_setup_refuses_a_plan_file_saved_after_an_audit_started(tmp_path, monkeypatch):
+    # Requirement: plan files are never changed while an audit reads them.
+    import shutil
+
+    import last_run
+    import plan
+
+    folder = tmp_path / "plan"
+    shutil.copytree(ROOT / "tracking_plan", folder)
+    monkeypatch.setattr(plan, "PLAN_DIR", folder)
+    page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    before = (folder / "events.csv").read_bytes()
+    page.file_uploader(key="upload_bigquery_events.csv_0").set_value(("events.csv", before + b"\n", "text/csv"))
+    page = page.run()
+
+    monkeypatch.setattr(last_run, "audit_running", lambda: False)  # Checked before the audit started.
+    with last_run.inputs_lock():
+        page = page.button(key="use_bigquery_events.csv_0").click().run()
+
+    assert not page.exception
+    assert page.error[0].value.startswith("events.csv can't be saved while an audit is running")
+    assert (folder / "events.csv").read_bytes() == before
+
+
+def test_an_audit_holds_the_lock_while_it_runs_and_frees_it_after(monkeypatch):
+    # Requirement: settings are locked for the whole run, and unlocked once it ends.
+    import last_run
+    import run_checks
+
+    during = []
+
+    def run_all_checks():
+        during.append(last_run.audit_running())
+        return pickle.loads(SNAPSHOT.read_bytes())
+
+    monkeypatch.setattr(run_checks, "run_all_checks", run_all_checks)
+    page = AppTest.from_file(str(ROOT / "app_pages" / "results.py"), default_timeout=60).run()
+
+    page = next(button for button in page.button if button.label == "Run audit").click().run()
+
+    assert not page.exception
+    assert during == [True]
+    assert not last_run.audit_running()
+
+
+def test_a_second_audit_doesnt_start_while_one_is_running(monkeypatch):
+    # Requirement: only one audit (or settings save) at a time; the second is told why it didn't start.
+    import last_run
+    import run_checks
+
+    def never():
+        raise AssertionError("a second audit started")
+
+    monkeypatch.setattr(run_checks, "run_all_checks", never)
+    page = AppTest.from_file(str(ROOT / "app_pages" / "results.py"), default_timeout=60).run()
+
+    with last_run.inputs_lock():
+        page = next(button for button in page.button if button.label == "Run audit").click().run()
+
+    assert not page.exception
+    assert page.warning[0].value.startswith("An audit is already running, or settings are being saved, in another tab")
+
+
+def test_results_says_no_saved_run_matches_when_others_are_saved():
+    # Requirement: when runs are saved but none was made with the current inputs, Results says so, not just "run it".
+    saved_run_file(b"a run made with other inputs")
+
+    page = AppTest.from_file(str(ROOT / "app_pages" / "results.py"), default_timeout=60).run()
+
+    assert not page.exception
+    assert page.info[0].value == (
+        "No saved run was made with the current settings, tracking plan files and data, so none is shown. Run the "
+        "audit to see results."
+    )
+
+
+def test_results_asks_for_a_run_when_none_is_saved():
+    page = AppTest.from_file(str(ROOT / "app_pages" / "results.py"), default_timeout=60).run()
+
+    assert page.info[0].value == "Run the audit to see results."
+
+
+def test_saving_settings_never_leaves_half_a_file_for_another_tab_to_read(tmp_path, monkeypatch):
+    # Requirement: until the new settings are complete they aren't in settings.toml, so a reader gets the old file or
+    # the new one, never half; no leftover file stays behind.
+    import os
+
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    before = copy.read_text(encoding="utf-8")
+    replace = os.replace
+    seen_before_swap = []
+
+    def swap(source, target):
+        seen_before_swap.append(Path(target).read_text(encoding="utf-8"))
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", swap)
+    change_billing_project(page)
+    page = save_settings(page)
+
+    assert not page.exception
+    assert seen_before_swap == [before]
+    assert 'billing_project = "another-project"' in copy.read_text(encoding="utf-8")
+    assert sorted(path.name for path in tmp_path.iterdir() if path.name.endswith(".new")) == []
+
+
+def test_a_settings_save_that_fails_leaves_the_file_and_no_leftover(tmp_path, monkeypatch):
+    # Requirement: a failed save changes nothing and leaves no half-written file behind.
+    import os
+
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    before = copy.read_text(encoding="utf-8")
+
+    def locked(source, target):
+        raise PermissionError(13, "The file is in use by another process")
+
+    monkeypatch.setattr(os, "replace", locked)
+    change_billing_project(page)
+    page = save_settings(page)
+
+    assert not page.exception
+    assert page.error[0].value.startswith("settings.toml couldn't be saved")
+    assert copy.read_text(encoding="utf-8") == before
+    assert not [path for path in tmp_path.iterdir() if path.name.endswith(".new")]
+
+
+def test_setup_disables_using_an_uploaded_plan_file_while_an_audit_runs(tmp_path, monkeypatch):
+    # Requirement: while an audit runs, a plan file can't be replaced from Setup either.
+    import shutil
+
+    import last_run
+    import plan
+
+    folder = tmp_path / "plan"
+    shutil.copytree(ROOT / "tracking_plan", folder)
+    monkeypatch.setattr(plan, "PLAN_DIR", folder)
+    page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    content = (folder / "events.csv").read_bytes() + b"\n"
+    page.file_uploader(key="upload_bigquery_events.csv_0").set_value(("events.csv", content, "text/csv"))
+
+    with last_run.inputs_lock():
+        page = page.run()
+
+    assert not page.exception
+    assert page.button(key="use_bigquery_events.csv_0").disabled
+
+
+def test_a_settings_save_that_meets_a_tab_reading_for_a_moment_still_saves(tmp_path, monkeypatch):
+    # Requirement: another tab reading settings.toml for a moment (Windows refuses the swap then) never fails a save.
+    import os
+
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    replace = os.replace
+    refusals = [PermissionError(13, "The file is in use by another process")] * 2
+
+    def busy_then_free(source, target):
+        if refusals:
+            raise refusals.pop()
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", busy_then_free)
+    change_billing_project(page)
+    page = save_settings(page)
+
+    assert not page.exception
+    assert not page.error
+    assert 'billing_project = "another-project"' in copy.read_text(encoding="utf-8")

@@ -1,10 +1,14 @@
 """Keep the last audit run and its ticket drafts on disk, so a browser refresh or an app restart doesn't lose them.
 
 Each run has its own file in the last_runs folder, holding its results (aggregates only), its drafts, when it ran, its
-id, and a fingerprint of the settings, plan files and DuckDB database it used. A page shows the newest run whose
-fingerprint matches theirs now, so a run made with other settings, plan files or data is never shown, even when they
-were changed outside the app. One that no longer matches keeps its file, so changing them back brings it and its
-drafts back. As no two runs share a file, a tab saving its run or a draft never replaces another tab's run.
+id, and a fingerprint of the settings, plan files and data it used: the DuckDB database, or the GA4 export's daily
+tables in its dates. A page shows the newest run whose fingerprint matches theirs now, so a run made with other
+settings, plan files or data is never shown, even when they were changed outside the app. One that no longer matches
+keeps its file, so changing them back brings it and its drafts back. As no two runs share a file, a tab saving its run
+or a draft never replaces another tab's run.
+
+While an audit runs, Setup can't save settings or plan files (see inputs_lock), so the app never changes what a run
+reads. A change made outside the app during a run is still caught when the run ends (see remember).
 """
 
 import contextlib
@@ -23,6 +27,8 @@ import streamlit as st
 
 import plan
 import settings
+from bq import run_query
+from build_sql import ga4_tables_version_sql
 from run_checks import DEMO
 
 RUNS = Path(__file__).parent / "last_runs"
@@ -34,6 +40,15 @@ LOCK_WAIT_SECONDS = 5
 KEEP_RUNS = 10
 # Every tab of one app is a thread of the same process, so they share this lock.
 TABS_LOCK = threading.Lock()
+# Held while an audit runs or Setup saves settings or a plan file (see inputs_lock).
+INPUTS_LOCK = threading.Lock()
+# How long an audit or a save waits for that lock: far longer than a check of it takes, far shorter than an audit.
+INPUTS_WAIT_SECONDS = 1
+# How long the GA4 export tables' last change is reused before BigQuery is asked again, so a click doesn't wait on
+# BigQuery. A run's own fingerprints, taken as it starts and ends, always ask.
+DATA_CHECK_SECONDS = 60
+# The GA4 export tables' last change, by billing project, table and dates: (when it was asked, the answer).
+DATA_VERSIONS: dict[tuple[str, ...], tuple[float, str]] = {}
 
 if os.name == "nt":
     import msvcrt
@@ -71,16 +86,36 @@ def used_settings(saved: dict) -> dict:
     return {key: saved[key] for key in keys}
 
 
-def inputs_fingerprint() -> str | None:
-    """Hash the settings the run depends on (see used_settings), the four plan files and, for DuckDB, the size and the
-    time it last changed of the database file and its .wal file, or None when they can't be read (the run would fail
-    too).
+def bigquery_data_version(saved: dict, fresh: bool) -> str:
+    """Return when each of the GA4 export's daily tables in the dates last changed, and its row count, from table
+    metadata only, so no data is scanned.
+
+    A re-export or backfill of a day in the dates changes it. The answer is reused for DATA_CHECK_SECONDS unless fresh.
+    Raises ValueError when BigQuery can't be asked (the run would fail too).
+    """
+    key = (saved["billing_project"], saved["table"], saved["start_date"], saved["end_date"])
+    asked = DATA_VERSIONS.get(key)
+    if not fresh and asked and time.monotonic() - asked[0] < DATA_CHECK_SECONDS:
+        return asked[1]
+    tables = run_query(ga4_tables_version_sql(saved["table"], saved["start_date"], saved["end_date"]))
+    version = tables.to_csv(index=False)
+    DATA_VERSIONS[key] = (time.monotonic(), version)
+    return version
+
+
+def inputs_fingerprint(fresh: bool = False) -> str | None:
+    """Hash the settings the run depends on (see used_settings), the four plan files and the data, or None when they
+    can't be read (the run would fail too).
 
     Only the plan files the audit reads count, so other files in the folder (notes, or the ~$ lock file Excel leaves
     while a plan file is open) can't drop the run or keep it from being saved. A plan file that isn't there counts as
-    missing, since the optional ones may be left out. Rebuilding the database changes its time, so a run made on the
-    old data is dropped; a whole database is too large to hash on every page load. DuckDB keeps new changes in the .wal
-    file next to the database until it copies them in, and the audit reads them from there, so it counts too.
+    missing, since the optional ones may be left out.
+
+    For DuckDB the data is the size and the time it last changed of the database file and its .wal file: rebuilding
+    the database changes its time, so a run made on the old data is dropped; a whole database is too large to hash on
+    every page load. DuckDB keeps new changes in the .wal file next to the database until it copies them in, and the
+    audit reads them from there, so it counts too. For BigQuery it is when each daily table in the dates last changed
+    (see bigquery_data_version), asked again only when fresh or after DATA_CHECK_SECONDS. The demo never reads BigQuery.
     """
     digest = hashlib.sha256()
     try:
@@ -91,7 +126,9 @@ def inputs_fingerprint() -> str | None:
             path = folder / file_name
             content = path.read_bytes() if path.exists() else b"missing"
             digest.update(file_name.encode() + b"\0" + content + b"\0")
-        if saved["source"] == "duckdb":
+        if saved["source"] == "bigquery" and not DEMO:
+            digest.update(b"tables\0" + bigquery_data_version(saved, fresh).encode())
+        elif saved["source"] == "duckdb":
             database = settings.APP_FOLDER / saved["database"]
             stat = database.stat()  # A missing database fails here, as the run would.
             digest.update(f"database {stat.st_size} {stat.st_mtime_ns}\0".encode())
@@ -212,6 +249,54 @@ def save_lock() -> Iterator[None]:
         TABS_LOCK.release()
 
 
+@contextlib.contextmanager
+def inputs_lock(wait: float = 0) -> Iterator[bool]:
+    """Try to hold the lock an audit holds while it runs, and Setup while it saves settings or a plan file, waiting up
+    to wait seconds. Yields whether it is held; when it isn't, an audit is running or Setup is saving, in this or
+    another tab.
+
+    So Setup can't change the settings or plan files while an audit reads them, and an audit can't start while Setup is
+    writing them. An audit or a save waits a moment (INPUTS_WAIT_SECONDS), so another tab only checking the lock (see
+    audit_running) never turns it away. Tabs of one app share INPUTS_LOCK; copies of the app share an operating system
+    lock on last_runs/.inputs.lock, which the system frees when its holder exits, even in a crash, so it is never left
+    held.
+    """
+    deadline = time.monotonic() + wait
+    acquired = INPUTS_LOCK.acquire(timeout=wait) if wait > 0 else INPUTS_LOCK.acquire(blocking=False)
+    if not acquired:
+        yield False
+        return
+    try:
+        RUNS.mkdir(exist_ok=True)
+        with open(RUNS / ".inputs.lock", "a+b") as lock:
+            while True:
+                try:
+                    lock_file(lock)
+                    held = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        held = False
+                        break
+                    time.sleep(0.05)
+            try:
+                yield held
+            finally:
+                if held:
+                    unlock_file(lock)
+    finally:
+        INPUTS_LOCK.release()
+
+
+def audit_running() -> bool:
+    """Whether an audit is running (or Setup is saving) in this or another tab, so Setup can say why it can't save."""
+    try:
+        with inputs_lock() as held:
+            return not held
+    except OSError:
+        return False  # The lock can't be checked; saving tries it again and says if it can't be held.
+
+
 def save(new_run: bool = False) -> bool:
     """Write the session's run and drafts to the run's own file, replacing it in one step so a crash never leaves half
     a file.
@@ -219,8 +304,9 @@ def save(new_run: bool = False) -> bool:
     No other run is written to its file, so a save never replaces another tab's run. Drafts another tab saved for the
     same run are added to this tab's, so neither tab's drafts are lost. A new run takes the drafts saved with older
     runs made with the same inputs, for the problems it finds too, then deletes those runs (see prune).
-    A session whose run can't be saved (see can_save) returns False: one made before runs were saved, or one whose
-    settings and plan files couldn't be read to fingerprint it, which could never be checked when brought back.
+    A session whose run can't be saved (see can_save) returns False: one made before runs were saved, or one with no
+    fingerprint, as its settings and plan files couldn't be read or changed while it ran (see remember), which could
+    never be checked when brought back.
     """
     if DEMO or "results" not in st.session_state:
         return True
@@ -269,12 +355,19 @@ def prune(new: Path) -> None:
             path.unlink(missing_ok=True)
 
 
+class RunNotKeptError(Exception):
+    """A run that is shown once and never kept, with why: what it read can't be checked or may be mixed."""
+
+
 def remember(results: dict, inputs: str | None) -> None:
     """Keep a new run in the session and on disk, with any drafts already saved for its problems (see save).
 
-    A run whose inputs couldn't be fingerprinted, or changed while it ran, is kept in the session only, and OSError
-    says why it wasn't saved. One whose inputs changed while it ran may have read some of the new ones, so it isn't
-    saved as a run made with the old: changing them back would bring it back as if it were.
+    inputs is the fingerprint taken as the run started. A run whose inputs couldn't be fingerprinted, or changed while
+    it ran (outside the app: Setup can't save during a run), raises RunNotKeptError saying why. It stays in the session
+    with no fingerprint, so it is shown this once but never saved, and the next page load drops it (see restore): one
+    whose inputs changed may have read some old and some new, so it must never come back as a run made with either. Raises
+    OSError when the run can't be saved right now (e.g. another tab holds the lock); it stays current in the session,
+    and saving a draft saves it.
     """
     # The demo's run was saved long before, so it gets no run time.
     st.session_state.update(
@@ -285,16 +378,15 @@ def remember(results: dict, inputs: str | None) -> None:
         inputs=inputs,
         run_id=uuid.uuid4().hex,
     )
-    if inputs is not None and inputs_fingerprint() != inputs:
-        raise OSError(
-            "the settings, tracking plan files or data changed while it ran, or can't be read now, so it can't be shown "
-            "as current. It is cleared when the page next reloads: run the audit again"
+    if inputs is None:
+        raise RunNotKeptError("the settings or tracking plan files couldn't be read when it started")
+    if inputs_fingerprint(fresh=True) != inputs:
+        st.session_state["inputs"] = None
+        raise RunNotKeptError(
+            "the settings, tracking plan files or data changed while it ran, or can't be read now, so its results may "
+            "mix old and new"
         )
-    if not save(new_run=True):
-        raise OSError(
-            "the settings or tracking plan files couldn't be read when it started, so it can't be checked against them. "
-            "It is cleared when the page next reloads: run the audit again"
-        )
+    save(new_run=True)
 
 
 def draft_key(check: str, problem: str) -> str:
@@ -318,8 +410,8 @@ def restore() -> None:
     its paid drafts back. It comes with the drafts of any older run made with them, e.g. one drafted in another tab.
     An unreadable run file is deleted. While the inputs can't be read (the run would fail too), the session's run
     can't be checked, so it is dropped from the session and nothing is loaded; its file stays, and it comes back once
-    they can be read. A session's run with no fingerprint (its inputs couldn't be read when it ran)
-    can't be checked either, and isn't saved, so it is dropped on the next page load.
+    they can be read. A session's run with no fingerprint (its inputs couldn't be read when it ran, or changed while it
+    ran) can't be checked either, and isn't saved, so it is dropped on the next page load.
     """
     if DEMO:
         return
@@ -340,6 +432,11 @@ def restore() -> None:
                 st.session_state.update(runs[-1], drafts=drafts_of(runs))
     except OSError:
         return  # The lock or a file is busy for a moment: the next page load tries again.
+
+
+def has_saved_runs() -> bool:
+    """Whether any run is saved, so a page with no current run can say none matches, rather than that none was run."""
+    return RUNS.is_dir() and any(RUNS.glob("*.pkl"))
 
 
 def describe_run_time() -> str | None:

@@ -11,8 +11,13 @@ def test_find_severity_reads_the_header():
     assert find_severity("**Found by:** · **Date found:** · **Severity:** Medium\n") == "Medium"
 
 
-def test_find_severity_rejects_anything_else():
-    assert find_severity("**Severity:** Medium, set by the tracking plan.\n") is None
+@pytest.mark.parametrize(
+    "header",
+    ["**Severity:** Medium, set by the tracking plan.\n", "**Severity:** High (set by the tracking plan)\n"],
+    ids=["after a comma", "in brackets"],
+)
+def test_a_severity_with_anything_after_it_is_not_read(header):
+    assert find_severity(header) is None
 
 
 def test_claude_is_told_not_to_work_out_dates():
@@ -73,12 +78,40 @@ def test_dates_not_written_as_the_check_results_write_them_are_flagged(ticket, f
     assert find_unsupported_dates(ticket, PERIOD) == {flagged}
 
 
+@pytest.mark.parametrize(
+    "copied",
+    [
+        "Independence Day (4th of July)",  # A holiday's name from the tracking plan's calendar.
+        "Boxing Day (Dec 26 in UK)",  # Its observed column.
+        "the 1st of May promotion",
+        "Jul 4, 2026 (Independence Day (4th of July))",  # As a low-days problem lists a holiday.
+    ],
+)
+def test_text_the_check_results_hold_word_for_word_passes(copied):
+    # Requirement: text copied exactly from the check results is never flagged, however it writes a date.
+    problem = f"Low days:\n- {copied}"
+
+    assert find_unsupported_dates(f"See {copied}.", problem) == set()
+
+
+def test_a_date_only_partly_in_the_check_results_is_still_flagged():
+    # Requirement: only text the check results hold word for word passes, not a date that shares part of it.
+    problem = "Low days:\n- Jul 4, 2026 (Independence Day (4th of July))"
+
+    assert find_unsupported_dates("On Jul 4 and on the 4th of July, 2026.", problem) == {"Jul 4", "4th of July, 2026"}
+
+
+def test_a_date_in_numbers_after_words_ending_in_a_year_is_read_whole():
+    # Requirement: every date not in the check results is named, so Claude is told exactly what to fix.
+    assert find_unsupported_dates("The 2nd of December, 2020-11-03 and 11/03/2020.", PERIOD) == {
+        "2nd of December",
+        "2020-11-03",
+        "11/03/2020",
+    }
+
+
 def test_a_count_after_a_date_is_not_read_as_a_day():
     assert find_unsupported_dates("On Dec 24, 2020 - 12 events, and Dec 24, 2020 to 12 more.", PERIOD) == set()
-
-
-def test_severity_with_a_note_after_it_is_not_read():
-    assert find_severity("**Severity:** High (set by the tracking plan)\n") is None
 
 
 def replying_client(replies: list[str], sent: list) -> SimpleNamespace:
@@ -124,13 +157,42 @@ def test_a_clean_draft_is_not_sent_back(monkeypatch):
     assert len(sent) == 1
 
 
-def test_a_draft_still_flagged_after_the_last_revision_is_returned_with_its_flags(monkeypatch):
-    drafts = [f"# Draft {number}\n**Severity:** High\nData starts on Nov 23, 2020." for number in range(1, 4)]
+def test_drafts_still_flagged_after_the_last_revision_return_the_latest_of_the_least_flagged(monkeypatch):
+    # Requirement: when no draft passes, the one with the fewest flags is kept; of equals, the latest.
+    drafts = [f"# Draft {name}\n**Severity:** High\nData starts on Nov 23, 2020." for name in ("one", "two", "three")]
     sent = []
     monkeypatch.setattr(ai_tickets.anthropic, "Anthropic", lambda: replying_client(drafts, sent))
 
     assert ai_tickets.draft_ticket(PROBLEM) == drafts[-1]
     assert len(sent) == ai_tickets.MAX_REVISIONS + 1
+
+
+def test_a_correction_that_comes_back_worse_does_not_replace_a_better_draft(monkeypatch):
+    # Requirement: the paid draft with the fewest flags is kept, not just the last one.
+    better = "# purchase has no data\n**Severity:** High\nData starts on Nov 23, 2020."  # 2 flags: the number 23 and the date.
+    worse = "# purchase has no data\n**Severity:** High\nData starts on Nov 23, 2020 and Nov 24, 2020."  # 4 flags.
+    sent = []
+    monkeypatch.setattr(ai_tickets.anthropic, "Anthropic", lambda: replying_client([better, worse, worse], sent))
+
+    assert ai_tickets.draft_ticket(PROBLEM) == better
+
+
+def test_a_failed_correction_after_a_worse_one_keeps_the_better_draft(monkeypatch):
+    # Requirement: when a correction fails, the best finished draft so far is kept.
+    better = "# purchase has no data\n**Severity:** High\nData starts on Nov 23, 2020."
+    worse = "# purchase has no data\n**Severity:** High\nData starts on Nov 23, 2020 and Nov 24, 2020."
+    sent = []
+    failure = ai_tickets.anthropic.AnthropicError("network down")
+    monkeypatch.setattr(ai_tickets.anthropic, "Anthropic", lambda: replying_client([better, worse, failure], sent))
+
+    assert ai_tickets.draft_ticket(PROBLEM) == better
+
+
+def test_flags_count_each_unsupported_number_and_date_and_a_missing_severity():
+    # Requirement: 0 means the draft passes; each failing item counts once.
+    assert ai_tickets.count_flags(CLEAN, PROBLEM) == 0
+    ticket = "# purchase has no data\n**Severity:** High (set by the plan)\nData starts on Nov 23, 2020, 23 days in."
+    assert ai_tickets.count_flags(ticket, PROBLEM) == 3  # The number 23, the date Nov 23, 2020 and the severity.
 
 
 @pytest.mark.parametrize(

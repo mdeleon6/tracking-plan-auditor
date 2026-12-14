@@ -13,6 +13,8 @@ import plan
 
 ROOT = Path(__file__).parent.parent
 SNAPSHOT = ROOT / "demo" / "results.pkl"
+# The real BigQuery data check, kept before the stand-in every test gets replaces it (see conftest).
+REAL_DATA_VERSION = last_run.bigquery_data_version
 
 
 def save_a_run_with_a_draft(results: dict) -> None:
@@ -388,21 +390,27 @@ def test_tabs_on_other_inputs_never_replace_each_others_runs(plan_copy):
 
 
 def keep_a_run_made_before_the_plan_changed(results: dict, events: str) -> None:
-    """Run in a session: take the fingerprint, as Run audit does, then change the plan while the run goes on."""
+    """Run in a session: take the fingerprint, as Run audit does, then change the plan outside the app while the run
+    goes on. Each later run of the script is a page load."""
     import streamlit as st
 
     import last_run
 
-    inputs = last_run.inputs_fingerprint()
+    if "message" in st.session_state:
+        last_run.restore()
+        return
+    inputs = last_run.inputs_fingerprint(fresh=True)
     with open(events, "ab") as f:
         f.write(b"\n")
     try:
         last_run.remember(results, inputs)
-    except OSError as error:
+    except last_run.RunNotKeptError as error:
         st.session_state["message"] = str(error)
 
 
-def test_a_run_out_of_date_when_it_finishes_does_not_replace_the_saved_run(plan_copy):
+def test_a_run_whose_plan_changed_while_it_ran_is_shown_once_and_never_kept(plan_copy):
+    # Requirement: a run whose inputs changed while it ran may mix old and new, so it is shown once with why, never
+    # saved, never brought back with either the old or the new inputs, and leaves other runs as they were.
     results = pickle.loads(SNAPSHOT.read_bytes())
     events = plan_copy / "events.csv"
     original = events.read_bytes()
@@ -415,8 +423,40 @@ def test_a_run_out_of_date_when_it_finishes_does_not_replace_the_saved_run(plan_
 
     assert not page.exception
     assert page.session_state["message"].startswith("the settings, tracking plan files or data changed while it ran")
-    assert "results" in page.session_state
+    assert "results" in page.session_state  # Shown this once.
+    mixed_run = page.session_state["run_id"]
+
+    page = page.run()  # The next page load, with the plan as it is now.
+
+    assert not page.exception
+    # The other tab's run, made with the plan as it is now, is the current one; the mixed run is gone.
+    assert page.session_state["run_id"] == current.session_state["run_id"]
     assert [run["run_id"] for run in saved_runs()] == [current.session_state["run_id"]]
+
+    events.write_bytes(original)  # The plan changed back, as when the run started.
+
+    page = page.run()
+
+    assert "results" not in page.session_state
+    assert mixed_run not in [run["run_id"] for run in saved_runs()]
+
+
+def test_a_draft_on_a_run_whose_plan_changed_while_it_ran_never_saves_it(plan_copy):
+    # Requirement: no later save, e.g. drafting a ticket, saves a run that may mix old and new inputs.
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    events = plan_copy / "events.csv"
+    original = events.read_bytes()
+    page = AppTest.from_function(keep_a_run_made_before_the_plan_changed, args=(results, str(events))).run()
+    events.write_bytes(original)  # Changed back, so the old fingerprint matches again.
+
+    script = AppTest.from_function(draft_and_save, args=("events_1",))
+    for name in last_run.KEYS:
+        script.session_state[name] = page.session_state[name]
+    script = script.run()
+
+    assert not script.exception
+    assert script.session_state["kept"] is False
+    assert not saved_runs()
 
 
 def test_a_run_whose_first_save_failed_is_saved_with_its_first_draft(plan_copy):
@@ -477,12 +517,12 @@ def keep_a_run_that_cant_be_fingerprinted(results: dict) -> None:
         return
     try:
         last_run.remember(results, None)
-    except OSError as error:
+    except last_run.RunNotKeptError as error:
         st.session_state["message"] = str(error)
 
 
 def test_a_run_that_cant_be_fingerprinted_is_shown_once_and_never_saved(plan_copy, monkeypatch):
-    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda: None)
+    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda fresh=False: None)
     page = AppTest.from_function(keep_a_run_that_cant_be_fingerprinted, args=(pickle.loads(SNAPSHOT.read_bytes()),))
     page = page.run()
 
@@ -505,7 +545,7 @@ def test_a_run_is_hidden_while_the_inputs_cant_be_read_and_comes_back_once_they_
 
     # E.g. the DuckDB file is being rebuilt: the run can't be checked against it, so it isn't shown as current.
     fingerprint = last_run.inputs_fingerprint
-    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda: None)
+    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda fresh=False: None)
     page = page.run()
 
     assert not page.exception
@@ -645,3 +685,179 @@ def test_settings_the_run_uses_change_its_fingerprint(tmp_path, monkeypatch, pat
     before, after = fingerprint_after(tmp_path, monkeypatch, pattern, replacement)
 
     assert after != before
+
+
+def test_a_page_load_never_reads_runs_while_another_tab_is_saving(plan_copy, monkeypatch):
+    # Requirement: saved runs are only read under the save lock, so a page never reads one half written; once the
+    # save is done, the next page load brings the run back.
+    assert (
+        not AppTest.from_function(save_a_run_with_a_draft, args=(pickle.loads(SNAPSHOT.read_bytes()),)).run().exception
+    )
+    monkeypatch.setattr(last_run, "LOCK_WAIT_SECONDS", 0.2)
+
+    with last_run.save_lock():  # Another tab is saving.
+        page = new_session()
+        assert not page.exception
+        assert "results" not in page.session_state
+
+    assert new_session().session_state["drafts"] == {"events_1": "A drafted ticket"}
+
+
+def test_the_inputs_lock_is_held_by_one_holder_at_a_time():
+    # Requirement: while an audit holds it, no other audit or settings save can, and it is free again afterwards.
+    with last_run.inputs_lock() as first:
+        assert first is True
+        assert last_run.audit_running()
+        with last_run.inputs_lock() as second:
+            assert second is False
+
+    assert not last_run.audit_running()
+    with last_run.inputs_lock() as again:
+        assert again is True
+
+
+def test_the_inputs_lock_is_refused_while_another_copy_of_the_app_holds_it():
+    # Requirement: two copies of the app (e.g. the desktop app opened twice) share the lock too.
+    last_run.RUNS.mkdir()
+    with open(last_run.RUNS / ".inputs.lock", "a+b") as other_app:
+        last_run.lock_file(other_app)
+        with last_run.inputs_lock() as held:
+            assert held is False
+        last_run.unlock_file(other_app)
+
+    with last_run.inputs_lock() as held:
+        assert held is True
+
+
+def test_the_inputs_lock_is_freed_when_its_holder_fails():
+    # Requirement: an audit that fails or crashes never leaves settings locked.
+    with pytest.raises(RuntimeError), last_run.inputs_lock():
+        raise RuntimeError("the audit failed")
+
+    assert not last_run.audit_running()
+
+
+def table_metadata(versions: list[str]):
+    """A stand-in for BigQuery that answers each metadata query with the next version of the export's tables, and
+    notes the SQL it was sent."""
+    import pandas as pd
+
+    answers = iter(versions)
+    sent = []
+
+    def run_query(sql):
+        sent.append(sql)
+        return pd.DataFrame({"table_id": ["events_20201101"], "last_modified_time": [next(answers)], "row_count": [10]})
+
+    return run_query, sent
+
+
+@pytest.fixture
+def real_export_check(monkeypatch):
+    """Use the real BigQuery data check in place of the stand-in every test gets, with nothing asked yet."""
+    monkeypatch.setattr(last_run, "bigquery_data_version", REAL_DATA_VERSION)
+    monkeypatch.setattr(last_run, "DATA_VERSIONS", {})
+
+
+def test_the_export_check_reads_only_metadata_of_the_tables_in_the_dates(monkeypatch, real_export_check):
+    # Requirement: no data is scanned, only the daily tables in the audit dates are listed, views and intraday aren't.
+    run_query, sent = table_metadata(["t1"])
+    monkeypatch.setattr(last_run, "run_query", run_query)
+    saved = {
+        "billing_project": "p",
+        "table": "project.dataset.events_*",
+        "start_date": "20201101",
+        "end_date": "20210131",
+    }
+
+    last_run.bigquery_data_version(saved, fresh=True)
+
+    assert sent == [
+        (
+            "SELECT table_id, last_modified_time, row_count FROM `project.dataset.__TABLES__` "
+            "WHERE table_id BETWEEN 'events_20201101' AND 'events_20210131' AND type = 1 ORDER BY table_id"
+        )
+    ]
+
+
+def test_a_changed_export_table_makes_the_run_stale(monkeypatch, real_export_check):
+    # Requirement: a re-export or backfill of a day in the dates changes the fingerprint, so the old run isn't current.
+    run_query, _ = table_metadata(["changed at 1:00", "changed at 2:00"])
+    monkeypatch.setattr(last_run, "run_query", run_query)
+
+    before = last_run.inputs_fingerprint(fresh=True)
+    after = last_run.inputs_fingerprint(fresh=True)
+
+    assert before is not None
+    assert after != before
+
+
+def test_the_export_check_is_reused_between_clicks_but_a_run_always_asks(monkeypatch, real_export_check):
+    # Requirement: a click doesn't wait on BigQuery within DATA_CHECK_SECONDS, but a run's own fingerprints always ask.
+    run_query, sent = table_metadata(["first", "second", "third"])
+    monkeypatch.setattr(last_run, "run_query", run_query)
+
+    first = last_run.inputs_fingerprint(fresh=True)
+    assert last_run.inputs_fingerprint() == first  # A click: the answer is reused.
+    assert len(sent) == 1
+
+    assert last_run.inputs_fingerprint(fresh=True) != first  # A run: BigQuery is asked again.
+    assert len(sent) == 2
+
+    monkeypatch.setattr(last_run, "DATA_CHECK_SECONDS", 0)
+    last_run.inputs_fingerprint()  # Past DATA_CHECK_SECONDS, a click asks again too.
+    assert len(sent) == 3
+
+
+def test_when_bigquery_cant_be_asked_the_run_cant_be_checked(monkeypatch, real_export_check):
+    # Requirement: inputs that can't be read give no fingerprint (the run would fail too), so no run is shown as current.
+    def unreachable(sql):
+        raise ValueError("BigQuery could not run the query: network down.")
+
+    monkeypatch.setattr(last_run, "run_query", unreachable)
+
+    assert last_run.inputs_fingerprint(fresh=True) is None
+
+
+def test_the_demo_never_asks_bigquery(monkeypatch, real_export_check):
+    # Requirement: the demo reads a saved run, so it never queries BigQuery.
+    def never(sql):
+        raise AssertionError("BigQuery was asked")
+
+    monkeypatch.setattr(last_run, "run_query", never)
+    monkeypatch.setattr(last_run, "DEMO", True)
+
+    assert last_run.inputs_fingerprint(fresh=True) is not None
+
+
+def test_an_audit_waits_out_a_moment_another_tab_holds_the_lock_to_check_it():
+    # Requirement: a tab only checking whether an audit runs never turns an audit or a save away.
+    import threading
+
+    inside, release = threading.Event(), threading.Event()
+
+    def check():
+        with last_run.inputs_lock():
+            inside.set()
+            release.wait(5)
+
+    checker = threading.Thread(target=check)
+    checker.start()
+    assert inside.wait(5)
+    threading.Timer(0.2, release.set).start()
+
+    with last_run.inputs_lock(wait=last_run.INPUTS_WAIT_SECONDS) as held:
+        assert held is True
+    checker.join(5)
+
+
+def test_an_audit_still_waits_no_longer_than_a_moment(monkeypatch):
+    # Requirement: while an audit really runs, a second one is told so after a moment, not left waiting.
+    import time
+
+    monkeypatch.setattr(last_run, "INPUTS_WAIT_SECONDS", 0.2)
+    with last_run.inputs_lock():
+        start = time.monotonic()
+        with last_run.inputs_lock(wait=last_run.INPUTS_WAIT_SECONDS) as held:
+            assert held is False
+        assert time.monotonic() - start < 2

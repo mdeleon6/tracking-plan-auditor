@@ -47,9 +47,12 @@ def with_dates(table: pd.DataFrame) -> pd.DataFrame:
 st.title("Results")
 if DEMO:
     st.info("Demo: a saved run on Google's public GA4 sample, Nov 1, 2020 to Jan 31, 2021.", icon=":material/info:")
-if st.button("Run audit", type="primary", icon=":material/play_arrow:"):
-    # The fingerprint is taken before the run, so edits made while it runs make it stale, not current.
-    inputs = last_run.inputs_fingerprint()
+
+
+def run_audit() -> None:
+    """Run every check and keep the run, saying what was and wasn't kept. The caller holds the inputs lock."""
+    # The fingerprint is taken before the run, so edits made outside the app while it runs make it stale, not current.
+    inputs = last_run.inputs_fingerprint(fresh=True)
     try:
         results = load_results()
     except (ValueError, OSError) as error:
@@ -61,16 +64,57 @@ if st.button("Run audit", type="primary", icon=":material/play_arrow:"):
             last_run.drop_from_session()
         kept = " The results below are from the last run that worked." if "results" in st.session_state else ""
         st.error(f"{error}{kept}", icon=":material/error:")
+        return
+    try:
+        # Only the fingerprint taken before the run is the one it was made from: one taken after could include
+        # edits made during it.
+        last_run.remember(results, inputs)
+    except last_run.RunNotKeptError as error:
+        st.warning(
+            f"This run isn't kept: {error}. Its results are shown below until your next click. Run the audit again.",
+            icon=":material/warning:",
+        )
+    except OSError as error:
+        st.warning(
+            f"This run couldn't be saved for next time: {error}. It stays on this page, and drafting a ticket saves it.",
+            icon=":material/warning:",
+        )
+
+
+def audit_with_inputs_locked() -> None:
+    """Run the audit holding the inputs lock for the whole run, so Setup can't change the settings or plan files it
+    reads; or say why it can't start."""
+    try:
+        with last_run.inputs_lock(wait=last_run.INPUTS_WAIT_SECONDS) as held:
+            if held:
+                run_audit()
+            else:
+                st.warning(
+                    "An audit is already running, or settings are being saved, in another tab. Run the audit once it "
+                    "finishes.",
+                    icon=":material/warning:",
+                )
+    except OSError as error:
+        # Opening last_runs/.inputs.lock failed, e.g. the folder can't be written.
+        st.error(
+            f"The lock that keeps settings unchanged during a run couldn't be used: {error}.", icon=":material/error:"
+        )
+
+
+if st.button("Run audit", type="primary", icon=":material/play_arrow:"):
+    if DEMO:
+        run_audit()  # The demo's settings and plan are read-only, so nothing can change them during a run.
     else:
-        try:
-            # Only the fingerprint taken before the run is the one it was made from: one taken after could include
-            # edits made during it. Without one, the run is shown but not saved.
-            last_run.remember(results, inputs)
-        except OSError as error:
-            st.warning(f"This run couldn't be kept for next time: {error}.", icon=":material/warning:")
+        audit_with_inputs_locked()
 
 if "results" not in st.session_state:
-    st.info("Run the audit to see results.")
+    if last_run.has_saved_runs():
+        st.info(
+            "No saved run was made with the current settings, tracking plan files and data, so none is shown. Run the "
+            "audit to see results."
+        )
+    else:
+        st.info("Run the audit to see results.")
     st.stop()
 
 results = st.session_state["results"]

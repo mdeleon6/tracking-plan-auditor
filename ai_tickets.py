@@ -79,9 +79,10 @@ def reply_text(response) -> str:
 def draft_ticket(problem: str) -> str:
     """Ask Claude to draft a ticket for one detected problem.
 
-    A draft that fails the checks (see draft_issues) is sent back with what is wrong, up to MAX_REVISIONS times.
-    The last finished draft is returned either way, also when a correction fails (an API error, a cut-off reply):
-    one still flagged keeps its flags on the Tickets page, and the calls already paid for aren't wasted.
+    A draft that fails the checks (see draft_issues) is sent back with what is wrong, up to MAX_REVISIONS times. The
+    first draft that passes is returned. When none does, or a correction fails (an API error, a cut-off reply), the
+    finished draft with the fewest flags (see count_flags) is returned: it keeps its flags on the Tickets page, so it
+    is never taken for a correct one, and the calls already paid for aren't wasted.
     """
     client = anthropic.Anthropic()
     example_path = Path(__file__).parent / "findings" / "003-purchase-missing-shipping-tier.md"
@@ -91,7 +92,7 @@ def draft_ticket(problem: str) -> str:
     )
     messages = [{"role": "user", "content": user_message}]
 
-    draft = None
+    best = None
     for _ in range(MAX_REVISIONS + 1):
         try:
             response = client.beta.messages.create(
@@ -103,18 +104,29 @@ def draft_ticket(problem: str) -> str:
                 system=SYSTEM_PROMPT,
                 messages=messages,
             )
-            text = reply_text(response)
+            draft = reply_text(response)
         except (RuntimeError, anthropic.AnthropicError):
-            if draft is None:
+            if best is None:
                 raise
+            return best[1]
+        flags = count_flags(draft, problem)
+        if not flags:
             return draft
-        draft = text
+        # A correction can come back worse, so the draft with the fewest flags is kept; of equals, the latest.
+        if best is None or flags <= best[0]:
+            best = (flags, draft)
         issues = draft_issues(draft, problem)
-        if not issues:
-            return draft
         correction = "Revise the ticket. " + " ".join(issues) + " Return the whole corrected ticket and nothing else."
         messages += [{"role": "assistant", "content": draft}, {"role": "user", "content": correction}]
-    return draft
+    return best[1]
+
+
+def count_flags(ticket: str, problem: str) -> int:
+    """Count what in a draft fails the checks: each number and date not in the check results, and a missing severity.
+    0 means it passes."""
+    numbers = find_unsupported_numbers(ticket, problem)
+    dates = find_unsupported_dates(ticket, problem)
+    return len(numbers) + len(dates) + (find_severity(ticket) is None)
 
 
 def find_unsupported_numbers(ticket: str, problem: str) -> set[str]:
@@ -139,13 +151,24 @@ MONTH = (
 )
 # A date written any other way: without its year (Nov 1), with the month spelled out or the day first (November 1,
 # 2020, 1 Nov, 1st of November), or in numbers (2020-11-01, 11/01/2020, or 20201101 as GA4 stores dates).
+# A year that is the start of a date in numbers (2020-11-03) isn't the year of the words before it, so it is left for
+# that date to be read whole.
+YEAR = r"\d{4}(?!\d|[-/]\d)"
 OTHER_DATE = re.compile(
-    rf"\b{MONTH}\.?\s*\d{{1,2}}(?!\d)(?:st|nd|rd|th)?(?:,?\s*\d{{4}}(?!\d))?"
-    rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?{MONTH}\.?(?:,?\s*\d{{4}}(?!\d))?"
+    rf"\b{MONTH}\.?\s*\d{{1,2}}(?!\d)(?:st|nd|rd|th)?(?:,?\s*{YEAR})?"
+    rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?{MONTH}\.?(?:,?\s*{YEAR})?"
     r"|\b\d{4}-\d{1,2}-\d{1,2}\b"
     r"|\b\d{1,2}/\d{1,2}/\d{2,4}\b"
     r"|\b(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\b"
 )
+
+
+def other_dates(text: str) -> set[str]:
+    """Return the dates in the text written any way but in full (see OTHER_DATE), each as written, on one line and
+    without a full stop that ends the sentence."""
+    # Full dates are hidden from OTHER_DATE, which would otherwise read their month and day as a date without a year.
+    masked = FULL_DATE.sub(lambda match: "#" * len(match.group()), text)
+    return {" ".join(match.group().split()).rstrip(".") for match in OTHER_DATE.finditer(masked)}
 
 
 def find_unsupported_dates(ticket: str, problem: str) -> set[str]:
@@ -153,20 +176,20 @@ def find_unsupported_dates(ticket: str, problem: str) -> set[str]:
     date (Nov 1, 2020), or aren't in the check results.
 
     Holding Claude to the one way the check results write dates keeps the check simple and strict: a date written any
-    other way can't be misread, as it is flagged whatever it says.
+    other way can't be misread, as it is flagged whatever it says. Text the check results hold word for word always
+    passes, though: e.g. a holiday's name from the tracking plan, like Independence Day (4th of July), is copied, not
+    worked out.
     """
     given = set(FULL_DATE.findall(problem))
     unsupported = set()
-    masked = ticket
     for match in FULL_DATE.finditer(ticket):
         if match.group() not in given:
             unsupported.add(match.group())
         if bare_end := BARE_END.match(ticket, match.end()):
-            unsupported.add(ticket[match.start() : bare_end.end()])
-        # Hidden from OTHER_DATE, which would otherwise read its month and day as a date without a year.
-        masked = masked[: match.start()] + "#" * len(match.group()) + masked[match.end() :]
-    # Shown as written, on one line and without a full stop that ends the sentence.
-    unsupported.update(" ".join(match.group().split()).rstrip(".") for match in OTHER_DATE.finditer(masked))
+            stretch = ticket[match.start() : bare_end.end()]
+            if stretch not in problem:
+                unsupported.add(stretch)
+    unsupported.update(other_dates(ticket) - other_dates(problem))
     return unsupported
 
 

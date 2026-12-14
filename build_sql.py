@@ -79,6 +79,22 @@ def ga4_schema_sql(table: str, start_date: str, end_date: str) -> str:
     )
 
 
+def ga4_tables_version_sql(table: str, start_date: str, end_date: str) -> str:
+    """Write SQL listing the export's daily tables in the date range, each with when it last changed and its row count,
+    from table metadata only (__TABLES__), so no data is scanned.
+
+    A re-export or backfill of a day changes its table's time, so comparing this list shows the data changed. Views
+    and intraday tables are left out, as the audit reads neither. The table must be a wildcard table.
+    """
+    check_table(table)
+    dataset, name = table.rsplit(".", 1)
+    prefix = name.removesuffix("*")
+    return (
+        f"SELECT table_id, last_modified_time, row_count FROM `{dataset}.__TABLES__` "
+        f"WHERE table_id BETWEEN '{prefix}{start_date}' AND '{prefix}{end_date}' AND type = 1 ORDER BY table_id"
+    )
+
+
 def ga4_table_dates_sql(table: str) -> str:
     """Write SQL for the first and last day of the export's daily tables (e.g. events_20201101), from table metadata only.
 

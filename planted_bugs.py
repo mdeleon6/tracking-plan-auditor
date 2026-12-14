@@ -7,12 +7,6 @@ import pandas as pd
 from checks import find_low_days
 
 
-def plant_outage(daily: pd.DataFrame, event_name: str, dates: set[str]) -> pd.DataFrame:
-    """Delete an event's rows on the given dates."""
-    to_delete = (daily["event_name"] == event_name) & (daily["event_date"].isin(dates))
-    return daily[~to_delete]
-
-
 def plant_drop(daily: pd.DataFrame, event_name: str, date: str, fraction: float) -> pd.DataFrame:
     """Cut an event's count on one date down to a fraction of what it was."""
     result = daily.copy()
