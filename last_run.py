@@ -19,7 +19,7 @@ import pickle
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, MutableMapping
 from datetime import datetime
 from pathlib import Path
 
@@ -229,15 +229,16 @@ def has_run_time(ran_at: object) -> bool:
     return isinstance(ran_at, datetime) and ran_at.tzinfo is not None
 
 
-def can_save() -> bool:
-    """Whether the session holds a run that can be saved: one with every part a saved run has, a fingerprint to check
-    it against later, and a run time to tell which of two runs is newer. A run not yet confirmed (see remember) can't
-    be saved until it is."""
+def can_save(run: MutableMapping | None = None) -> bool:
+    """Whether a run (the session's, by default) can be saved: one with every part a saved run has, a fingerprint to
+    check it against later, and a run time to tell which of two runs is newer. A run not yet confirmed (see remember)
+    can't be saved until it is."""
+    run = st.session_state if run is None else run
     return (
-        all(key in st.session_state for key in KEYS)
-        and st.session_state["inputs"] is not None
-        and has_run_time(st.session_state["ran_at"])
-        and not st.session_state.get(UNCONFIRMED)
+        all(key in run for key in KEYS)
+        and run["inputs"] is not None
+        and has_run_time(run["ran_at"])
+        and not run.get(UNCONFIRMED)
     )
 
 
@@ -333,54 +334,69 @@ def audit_running() -> bool:
         return not held
 
 
-def save(new_run: bool = False) -> bool:
-    """Write the session's run and drafts to the run's own file, replacing it in one step so a crash never leaves half
-    a file.
+def add_draft(key: str, ticket: str) -> None:
+    """File a draft this tab just wrote under its problem (see draft_key), noting it as this tab's own, so the next save
+    keeps it over the copy on disk (see save)."""
+    st.session_state.setdefault("drafts", {})[key] = ticket
+    st.session_state.setdefault(MINE, set()).add(key)
 
-    No other run is written to its file, so a save never replaces another tab's run. Drafts another tab saved for the
-    same run are added to this tab's, so neither tab's drafts are lost. A new run takes the drafts saved with older
-    runs made with the same inputs, for the problems it finds too, then deletes those runs (see prune).
-    A session whose run can't be saved (see can_save) returns False: one made before runs were saved, or one with no
-    fingerprint, as its settings and plan files couldn't be read or changed while it ran (see remember), which could
-    never be checked when brought back.
+
+def save(new_run: bool = False, run: MutableMapping | None = None) -> bool:
+    """Write a run (the session's, by default) and its drafts to the run's own file, replacing it in one step so a
+    crash never leaves half a file.
+
+    No other run is written to its file, so a save never replaces another tab's run. Drafts are merged with the ones
+    saved for the same run, by this or another tab: the saved one of each problem is the newest, unless this tab wrote
+    its own since it last saved (see add_draft), so a draft a tab only loaded never replaces a newer one another tab
+    paid for, and none is lost. They are merged into the run's own dict, so a page already holding it (e.g. Tickets,
+    mid-way through listing the problems) shows the other tab's drafts too. A new run takes the drafts saved with
+    older runs made with the same inputs, for the problems it finds too, then deletes those runs (see prune).
+
+    A run that can't be saved (see can_save) returns False: one made before runs were saved, one with no fingerprint,
+    as its inputs couldn't be read or changed while it ran, or one not yet confirmed (see remember).
     """
-    if DEMO or "results" not in st.session_state:
+    run = st.session_state if run is None else run
+    if DEMO or "results" not in run:
         return True
-    if not can_save():
+    if not can_save(run):
         return False
-    path = run_file(st.session_state["inputs"], st.session_state["run_id"])
+    path = run_file(run["inputs"], run["run_id"])
     # A file of its own for each save, so two tabs saving the same run at once can't write into the same one.
     partial = path.with_name(f"{path.name}.{uuid.uuid4().hex}.new")
     try:
         # Locked from read to write, so another tab's draft for the same run saved in between can't be overwritten.
         with save_lock():
-            saved = runs_made_with(st.session_state["inputs"]) if new_run else [read_run(path)]
-            # This session's drafts are the newest of each. Merged into the session's own dict, so a page already
-            # holding it (e.g. Tickets, mid-way through listing the problems) shows the other tab's drafts too.
-            st.session_state["drafts"].update(drafts_of([run for run in saved if run] + [st.session_state]))
+            saved = [found for found in (runs_made_with(run["inputs"]) if new_run else [read_run(path)]) if found]
+            merged = drafts_of(saved)
+            merged.update({key: run["drafts"][key] for key in run.get(MINE, ()) if key in run["drafts"]})
+            run["drafts"].update(merged)
             with open(partial, "wb") as f:
-                pickle.dump({key: st.session_state[key] for key in KEYS}, f)
+                pickle.dump({key: run[key] for key in KEYS}, f)
             os.replace(partial, path)
             if new_run:
-                prune(path)
+                older = [
+                    run_file(found["inputs"], found["run_id"]) for found in saved if found["ran_at"] < run["ran_at"]
+                ]
+                prune(path, older)
     except OSError:
         with contextlib.suppress(OSError):
             partial.unlink(missing_ok=True)
         raise  # Each caller says what wasn't kept: the run, or a draft.
+    run[MINE] = set()  # Saved, so the copy on disk now holds this tab's drafts.
     return True
 
 
-def prune(new: Path) -> None:
+def prune(new: Path, older: list[Path]) -> None:
     """Delete what a new run, saved in new, leaves redundant. The caller holds the save lock.
 
-    Older runs made with the same inputs would never be shown again, as the newest is, and their drafts are in it.
-    Beyond KEEP_RUNS, the least recently saved go. Half-written files left by a crash go too: every write holds the
-    lock, so none is in progress. A tab still showing a deleted run saves it again with its next draft. A file that
-    can't be deleted right now is left for the next run.
+    Older runs made with the same inputs (older) would never be shown again, as the newest is, and their drafts are in
+    it. A newer one, e.g. another tab's run made while this one waited to be confirmed, is kept. Beyond KEEP_RUNS, the
+    least recently saved go. Half-written files left by a crash go too: every write holds the lock, so none is in
+    progress. A tab still showing a deleted run saves it again with its next draft. A file that can't be deleted right
+    now is left for the next run.
     """
-    same_inputs = f"{new.name.split('_')[0]}_"
-    others = [path for path in RUNS.glob("*.pkl") if path != new]
-    for path in [*RUNS.glob("*.new"), *(path for path in others if path.name.startswith(same_inputs))]:
+    others = [path for path in RUNS.glob("*.pkl") if path != new and path not in older]
+    for path in [*RUNS.glob("*.new"), *older]:
         with contextlib.suppress(OSError):
             path.unlink(missing_ok=True)
     kept = []
@@ -400,10 +416,13 @@ class RunNotConfirmedError(Exception):
     """A run kept on the page but not saved yet, as its inputs couldn't be checked when it ended (see remember)."""
 
 
-# Session keys: a run waiting to be confirmed (see remember), and a run set aside while its inputs can't be read (see
-# restore). Neither is saved with a run.
+# Session keys, none saved with a run: a run waiting to be confirmed (see remember); the drafts this tab wrote since it
+# last saved (see add_draft); runs this tab couldn't save, set aside by their inputs (see put_away); and whether the
+# last page load couldn't load a saved run for a moment (see restore).
 UNCONFIRMED = "unconfirmed"
+MINE = "my_drafts"
 SET_ASIDE = "set_aside"
+LOAD_FAILED = "load_failed"
 
 
 def remember(results: dict, inputs: str | None) -> None:
@@ -422,6 +441,7 @@ def remember(results: dict, inputs: str | None) -> None:
     session, and saving a draft saves it.
     """
     # The demo's run was saved long before, so it gets no run time.
+    put_away()  # The run it replaces, if it isn't saved, is set aside rather than lost.
     st.session_state.update(
         results=results,
         drafts={},
@@ -430,8 +450,7 @@ def remember(results: dict, inputs: str | None) -> None:
         inputs=inputs,
         run_id=uuid.uuid4().hex,
     )
-    st.session_state.pop(UNCONFIRMED, None)
-    st.session_state.pop(SET_ASIDE, None)  # A run set aside earlier is older than this one.
+    st.session_state[MINE] = set()
     if inputs is None:
         raise RunNotKeptError("the settings, tracking plan files or data couldn't be read when it started")
     try:
@@ -458,8 +477,56 @@ def draft_key(check: str, problem: str) -> str:
 
 def drop_from_session() -> None:
     """Drop the run and drafts from this session only. The run keeps its file, so it comes back if it matches again."""
-    for key in (*KEYS, UNCONFIRMED):
+    for key in (*KEYS, UNCONFIRMED, MINE):
         st.session_state.pop(key, None)
+
+
+def session_run() -> dict:
+    """Return the session's run with what this tab knows about it: whether it is confirmed, and its own drafts."""
+    return {key: st.session_state[key] for key in (*KEYS, UNCONFIRMED, MINE) if key in st.session_state}
+
+
+def set_aside(run: dict) -> None:
+    """Keep a run this tab couldn't save in the session, by its inputs, to save or show once that can be done.
+
+    One is kept for each set of inputs, the newest, with the drafts of an older one set aside with them; up to
+    KEEP_RUNS, the oldest going first, as on disk.
+    """
+    aside = st.session_state.setdefault(SET_ASIDE, {})
+    if (earlier := aside.get(run["inputs"])) is not None:
+        older, newer = sorted((earlier, run), key=lambda found: found["ran_at"])
+        newer["drafts"] = {**older["drafts"], **newer["drafts"]}
+        newer[MINE] = older.get(MINE, set()) | newer.get(MINE, set())
+        run = newer
+    aside[run["inputs"]] = run
+    while len(aside) > KEEP_RUNS:
+        del aside[min(aside, key=lambda inputs: aside[inputs]["ran_at"])]
+
+
+def put_away() -> None:
+    """Take the session's run off the page without losing it: saved first, so it comes back from its file when it
+    matches again; or, when it can't be saved now (another tab holds the lock) or not yet (unconfirmed), set aside in
+    the session. A run with no fingerprint (see remember) could never be checked, so it is only dropped."""
+    if "results" not in st.session_state:
+        return
+    if can_save():
+        try:
+            save()
+        except OSError:
+            set_aside(session_run())
+    elif st.session_state.get(UNCONFIRMED):
+        set_aside(session_run())
+    drop_from_session()
+
+
+def save_set_aside(inputs: str) -> None:
+    """Save the confirmed runs set aside with other inputs than these, now that the inputs can be read; any still
+    out of reach stay set aside for the next page load."""
+    aside = st.session_state.get(SET_ASIDE, {})
+    for other in [other for other in aside if other != inputs and not aside[other].get(UNCONFIRMED)]:
+        with contextlib.suppress(OSError):
+            save(run=aside[other])
+            del aside[other]
 
 
 def confirm() -> None:
@@ -474,41 +541,51 @@ def restore() -> None:
     """Keep the session's run in step with the settings, plan files and database, before any page shows it.
 
     Runs on every page load. A session's run made with other inputs (changed outside the app, e.g. before a run that
-    then failed) is dropped from the session. A session without a run then loads the newest saved run made with the
-    inputs there are now, if there is one, so changing them back (e.g. switching the source and back) brings a run and
-    its paid drafts back. It comes with the drafts of any older run made with them, e.g. one drafted in another tab.
-    An unreadable run file is deleted. A run kept unconfirmed (see remember) is saved once its inputs are read and
-    still match.
+    then failed) is put away (see put_away): never lost, though it may not be saved. A session without a run then
+    loads the run made with the inputs there are now: one this tab set aside, or the newest saved one, so changing
+    them back (e.g. switching the source and back) brings a run and its paid drafts back. A saved run comes with the
+    drafts of any older run made with them, e.g. one drafted in another tab. An unreadable run file is deleted. A run
+    kept unconfirmed (see remember) is saved once its inputs are read and still match, and runs set aside are saved
+    once they can be.
 
-    While the inputs can't be read (the run would fail too), the session's run can't be checked, so it isn't shown:
-    it is set aside in the session, not dropped, as it may not be saved (a failed save, or not yet confirmed), and it
-    comes back once they can be read and still match. Saved runs come back then too. A session's run with no
+    While the inputs can't be read (the run would fail too), a confirmed run can't be checked, so it isn't shown: it is
+    set aside, and comes back once they can be read and still match. A run still to be confirmed stays on the page,
+    unsaved, as remember said it would: it was just made, and nothing says its inputs changed. A session's run with no
     fingerprint (its inputs couldn't be read when it ran, or changed while it ran) can't ever be checked, and isn't
-    saved, so it is dropped on the next page load.
+    saved, so it is dropped on the next page load. When a saved run can't be loaded for a moment (another tab is
+    saving), LOAD_FAILED says so, so a page doesn't say none matches.
     """
+    st.session_state.pop(LOAD_FAILED, None)
     if DEMO:
         return
     if not runs_to_match():
         return  # Nothing to check or load, so the data isn't asked about (for BigQuery, a query a page would wait on).
     inputs = inputs_fingerprint()
     if inputs is None:
+        if st.session_state.get(UNCONFIRMED):
+            return
         if st.session_state.get("inputs") is not None:
-            st.session_state[SET_ASIDE] = {
-                key: st.session_state[key] for key in (*KEYS, UNCONFIRMED) if key in st.session_state
-            }
+            set_aside(session_run())
         drop_from_session()
         return
-    set_aside = st.session_state.pop(SET_ASIDE, None)
+    save_set_aside(inputs)
     if "results" in st.session_state:
         if st.session_state.get("inputs") == inputs:
             confirm()
             return
         # Made with other inputs, or with inputs that couldn't be read when it ran, so it can't be shown as current.
-        drop_from_session()
-    if set_aside is not None and set_aside["inputs"] == inputs:
-        st.session_state.update(set_aside)
-        confirm()
-        return
+        put_away()
+    aside = st.session_state.get(SET_ASIDE, {})
+    if (match := aside.pop(inputs, None)) is not None:
+        if match.get(UNCONFIRMED):
+            st.session_state.update(match)
+            confirm()
+            return
+        try:
+            save(run=match)  # Then loaded from its file below, with the drafts of any other run made with these inputs.
+        except OSError:
+            st.session_state.update(match)
+            return
     if not RUNS.is_dir():
         return
     try:
@@ -517,8 +594,9 @@ def restore() -> None:
         with save_lock():
             if runs := runs_made_with(inputs):
                 st.session_state.update(runs[-1], drafts=drafts_of(runs))
+                st.session_state[MINE] = set()
     except OSError:
-        return  # The lock or a file is busy for a moment: the next page load tries again.
+        st.session_state[LOAD_FAILED] = True  # The lock or a file is busy for a moment: the next page load tries again.
 
 
 def has_saved_runs() -> bool:
@@ -528,7 +606,7 @@ def has_saved_runs() -> bool:
 
 def runs_to_match() -> bool:
     """Whether any run could be shown once it matches the inputs: the session's, one set aside, or a saved one."""
-    return "results" in st.session_state or SET_ASIDE in st.session_state or has_saved_runs()
+    return "results" in st.session_state or bool(st.session_state.get(SET_ASIDE)) or has_saved_runs()
 
 
 def describe_run_time() -> str | None:

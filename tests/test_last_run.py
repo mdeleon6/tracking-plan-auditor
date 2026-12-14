@@ -951,7 +951,7 @@ def keep_a_run_and_then_restore(results: dict) -> None:
 def test_an_unsaved_run_comes_back_after_its_inputs_could_not_be_read_for_a_moment(plan_copy, monkeypatch):
     # Requirement: a run only on the page (its save failed) is hidden while its inputs can't be read, never lost: it is
     # back, with its drafts, once they can be read and still match.
-    def busy(new_run=False):
+    def busy(new_run=False, run=None):
         raise OSError("another tab is saving")
 
     monkeypatch.setattr(last_run, "save", busy)
@@ -1053,3 +1053,111 @@ def test_a_page_sees_another_tabs_drafts_as_soon_as_it_saves(plan_copy):
         this_tab.session_state[name] = second.session_state[name]
 
     assert this_tab.run().session_state["page_sees"] == ["events_1", "events_2"]
+
+
+def test_a_run_waiting_to_be_confirmed_stays_on_the_page_while_its_inputs_still_cant_be_read(plan_copy, monkeypatch):
+    # Requirement: as the page promised, a run whose end check failed stays on the page, unsaved, on the next clicks
+    # while its inputs still can't be read; it is saved once they can and still match.
+    unreachable = ValueError("BigQuery could not be reached: no answer in time.")
+    answers = ["start", unreachable, unreachable, "start"]
+    monkeypatch.setattr(last_run, "read_inputs_fingerprint", fingerprints_in_turn(answers))
+    page = AppTest.from_function(keep_a_run_and_then_restore, args=(pickle.loads(SNAPSHOT.read_bytes()),)).run()
+    run_id = page.session_state["run_id"]
+
+    page = page.run()  # A click within the minute the failed check is remembered.
+
+    assert not page.exception
+    assert page.session_state["run_id"] == run_id
+    assert not saved_runs()
+
+    page = page.run()
+
+    assert [run["run_id"] for run in saved_runs()] == [run_id]
+
+
+def test_a_run_confirmed_late_never_deletes_a_newer_run_made_with_the_same_inputs(plan_copy, monkeypatch):
+    # Requirement: saving a run confirmed late only replaces older runs made with its inputs, never another tab's newer
+    # one, which is the one shown.
+    from datetime import timedelta
+
+    unreachable = ValueError("BigQuery could not be reached: no answer in time.")
+    monkeypatch.setattr(last_run, "read_inputs_fingerprint", fingerprints_in_turn(["start", unreachable, "start"]))
+    page = AppTest.from_function(keep_a_run_and_then_restore, args=(pickle.loads(SNAPSHOT.read_bytes()),)).run()
+    newer = {
+        "results": {},
+        "drafts": {},
+        "ran_at": page.session_state["ran_at"] + timedelta(minutes=5),
+        "inputs": "start",
+        "run_id": "newer",
+    }
+    save_run(newer)  # Another tab's run, made while this one waited to be confirmed.
+
+    page = page.run()
+
+    assert not page.exception
+    assert [run["run_id"] for run in saved_runs()] == ["newer", page.session_state["run_id"]]
+
+
+def redraft_and_save(key: str, ticket: str) -> None:
+    """Run in a session: draft a ticket and save, as Draft ticket does, noting whether it was kept."""
+    import streamlit as st
+
+    import last_run
+
+    last_run.add_draft(key, ticket)
+    st.session_state["kept"] = last_run.save()
+
+
+def test_a_tab_holding_an_older_draft_never_overwrites_a_newer_one_another_tab_saved(plan_copy):
+    # Requirement: a draft a tab only loaded never replaces a newer, paid draft of the same problem saved by another
+    # tab; each tab's own new drafts are kept too.
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    assert not AppTest.from_function(save_a_run_with_a_draft, args=(results,)).run().exception
+    first, second = new_session(), new_session()  # Both hold events_1's first draft.
+
+    for tab, key, ticket in ((first, "events_1", "A newer draft"), (second, "events_2", "Another problem's draft")):
+        script = AppTest.from_function(redraft_and_save, args=(key, ticket))
+        for name in last_run.KEYS:
+            script.session_state[name] = tab.session_state[name]
+        assert script.run().session_state["kept"] is True
+
+    assert saved_runs()[0]["drafts"] == {"events_1": "A newer draft", "events_2": "Another problem's draft"}
+
+
+def test_a_run_that_couldnt_be_saved_survives_its_inputs_changing_and_comes_back_when_they_change_back(
+    plan_copy, monkeypatch
+):
+    # Requirement: no unsaved run, nor its paid drafts, is lost when the inputs change: it is set aside, back when they
+    # change back, and saved once saving works.
+    real_save = last_run.save
+
+    def busy(new_run=False, run=None):
+        raise OSError("another tab is saving")
+
+    monkeypatch.setattr(last_run, "save", busy)
+    page = AppTest.from_function(keep_a_run_and_then_restore, args=(pickle.loads(SNAPSHOT.read_bytes()),)).run()
+    page.session_state["drafts"]["events_1"] = "A paid draft"
+    page.session_state[last_run.MINE] = {"events_1"}
+    run_id = page.session_state["run_id"]
+    calendar = plan_copy / "calendar.csv"
+    original = calendar.read_bytes()
+
+    calendar.write_bytes(original.rstrip(b"\r\n") + b"\n20201010,A made-up holiday,\n")  # E.g. a plan file replaced.
+    page = page.run()
+
+    assert not page.exception
+    assert "results" not in page.session_state
+
+    calendar.write_bytes(original)  # And put back.
+    page = page.run()
+
+    assert not page.exception
+    assert page.session_state["run_id"] == run_id
+    assert page.session_state["drafts"] == {"events_1": "A paid draft"}
+    assert not saved_runs()
+
+    monkeypatch.setattr(last_run, "save", real_save)
+    calendar.write_bytes(original + b"20201011,Another made-up holiday,\n")
+    page = page.run()  # Changed again, now with saving working: the run is saved as it is put away.
+
+    assert [(run["run_id"], run["drafts"]) for run in saved_runs()] == [(run_id, {"events_1": "A paid draft"})]

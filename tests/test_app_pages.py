@@ -1400,7 +1400,7 @@ def test_what_keeping_a_run_said_shows_on_the_page_after_a_click_stopped_it(monk
     import last_run
     import run_checks
 
-    def busy(new_run=False):
+    def busy(new_run=False, run=None):
         raise OSError("another tab is saving")
 
     monkeypatch.setattr(run_checks, "run_all_checks", lambda: pickle.loads(SNAPSHOT.read_bytes()))
@@ -1413,3 +1413,21 @@ def test_what_keeping_a_run_said_shows_on_the_page_after_a_click_stopped_it(monk
 
     assert not page.exception
     assert page.warning[0].value.startswith("This run couldn't be saved for next time: another tab is saving.")
+
+
+def test_results_says_a_saved_run_couldnt_be_loaded_for_a_moment_rather_than_that_none_matches(monkeypatch):
+    # Requirement: when the saved run made with the current inputs can't be loaded for a moment (another tab is
+    # saving), Results says so, not that no saved run matches, which would send the user to rerun a paid audit.
+    import last_run
+
+    assert (
+        not AppTest.from_function(keep_a_run_with_a_draft, args=(pickle.loads(SNAPSHOT.read_bytes()),)).run().exception
+    )
+    monkeypatch.setattr(last_run, "LOCK_WAIT_SECONDS", 0.2)
+
+    app = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=60).switch_page("app_pages/results.py")
+    with last_run.save_lock():  # Another tab is saving.
+        page = app.run()
+
+    assert not page.exception
+    assert page.warning[0].value.startswith("The saved run couldn't be loaded just now, as another tab is saving")

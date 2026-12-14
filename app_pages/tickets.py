@@ -76,7 +76,7 @@ for number, problem in enumerate(problems[check], start=1):
         elif st.button("Draft ticket", key=f"draft_{key}", icon=":material/edit_note:"):
             with st.spinner("Claude is drafting the ticket, then correcting any numbers or dates it can't support..."):
                 try:
-                    drafts[draft] = draft_ticket(problem)
+                    last_run.add_draft(draft, draft_ticket(problem))
                 except (RuntimeError, OSError, anthropic.AnthropicError) as error:
                     st.error(f"No ticket drafted: {error}", icon=":material/error:")
                 else:
@@ -91,7 +91,13 @@ for number, problem in enumerate(problems[check], start=1):
                             icon=":material/warning:",
                         )
                     else:
-                        if not kept:
+                        if not kept and st.session_state.get(last_run.UNCONFIRMED):
+                            st.info(
+                                "This draft is saved with the run, once the settings, tracking plan files and data can "
+                                "be checked and still match. Download it below to keep a copy now.",
+                                icon=":material/info:",
+                            )
+                        elif not kept:
                             st.warning(
                                 "This draft wasn't kept for next time, as this run isn't saved. Download it below "
                                 "to keep it, and run the audit again to keep drafts for next time.",

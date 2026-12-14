@@ -171,8 +171,8 @@ def replaced_notice(
     if path.parent.resolve() != plan_dir().resolve():
         steps.append(f"Save settings with {SOURCES[source]} to audit with it.")
     else:
-        # The session's run was made with the old file. The saved one stays on disk and comes back if the file does.
-        last_run.drop_from_session()
+        # The session's run was made with the old file. It is put away, never lost, and comes back if the file does.
+        last_run.put_away()
         try:
             if saved_source != source:
                 check_source_fit(uploaded, file_name, saved_source, "")

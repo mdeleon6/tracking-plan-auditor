@@ -99,10 +99,10 @@ def run_audit() -> None:
             st.session_state[NOTICE] = keep(results, inputs)
     except (ValueError, OSError) as error:
         # The last run that worked, and its paid drafts, are kept when it was made with the same settings, plan files
-        # and data: a failed run (e.g. a network error) changes nothing. Otherwise the run no longer matches them; a
-        # saved copy stays on disk and comes back once they match.
+        # and data: a failed run (e.g. a network error) changes nothing. Otherwise the run no longer matches them; it is
+        # put away, never lost, and comes back once they match.
         if st.session_state.get("inputs") != inputs:
-            last_run.drop_from_session()
+            last_run.put_away()
         kept = " The results below are from the last run that worked." if "results" in st.session_state else ""
         st.error(f"{error}{kept}", icon=":material/error:")
 
@@ -130,7 +130,12 @@ if notice := st.session_state.pop(NOTICE, None):
     st.warning(notice, icon=":material/warning:")
 
 if "results" not in st.session_state:
-    if last_run.runs_to_match() and last_run.inputs_fingerprint() is None:
+    if st.session_state.get(last_run.LOAD_FAILED):
+        st.warning(
+            "The saved run couldn't be loaded just now, as another tab is saving or a file is busy. Reload in a moment.",
+            icon=":material/warning:",
+        )
+    elif last_run.runs_to_match() and last_run.inputs_fingerprint() is None:
         # Reused from the page load's check, so this asks BigQuery nothing more.
         st.warning(
             "The settings, tracking plan files or data can't be read right now (e.g. BigQuery isn't answering), so the "
