@@ -508,12 +508,14 @@ def test_setup_refuses_a_plan_the_chosen_source_cant_audit(tmp_path, monkeypatch
 
 
 def test_setup_refuses_a_plan_folder_that_isnt_there(tmp_path, monkeypatch):
-    page, _copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    before = copy.read_text(encoding="utf-8")
     text_box(page, "Tracking plan folder").input(str(tmp_path / "no_plan"))
 
     page = save_settings(page)
 
     assert "No folder at" in page.error[0].value
+    assert copy.read_text(encoding="utf-8") == before
 
 
 @pytest.mark.parametrize(("found", "caption"), [(1, "1 problem found"), (2, "2 problems found")])

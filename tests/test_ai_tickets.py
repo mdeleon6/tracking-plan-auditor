@@ -20,14 +20,44 @@ def test_a_severity_with_anything_after_it_is_not_read(header):
     assert find_severity(header) is None
 
 
-def test_claude_is_told_not_to_work_out_dates():
-    assert "Do not work out any date either, such as the day before or after a date you were given" in (
-        ai_tickets.SYSTEM_PROMPT
-    )
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        "Do not work out any date either, such as the day before or after a date you were given",
+        "Write every date exactly as the input writes dates",
+    ],
+    ids=["no worked-out dates", "dates written as the check results write them"],
+)
+def test_claude_is_told_how_to_handle_dates(instruction):
+    # Requirement: Claude is told the date rules, so fewer drafts are flagged and sent back as paid corrections. Claude
+    # is a stand-in in every other test, so only this test notices an instruction going missing.
+    assert instruction in ai_tickets.SYSTEM_PROMPT
 
 
-def test_unsupported_numbers_ignore_thousands_separators():
-    assert find_unsupported_numbers("1,533 records on Nov 1, 2020", "1533 records on Nov 1, 2020") == set()
+@pytest.mark.parametrize(
+    ("ticket", "problem"),
+    [("1,533 records", "1533 records"), ("1533 records", "1,533 records"), ("1,533 records", "1,533 records")],
+    ids=["separator in the ticket", "separator in the check results", "copied with its separator"],
+)
+def test_unsupported_numbers_ignore_thousands_separators(ticket, problem):
+    # Requirement: a number in the check results passes however either side writes its thousands.
+    assert find_unsupported_numbers(f"{ticket} on Nov 1, 2020", f"{problem} on Nov 1, 2020") == set()
+
+
+@pytest.mark.parametrize(
+    ("ticket", "flagged"),
+    [
+        ("Coverage is 92.1, which is 7.5 below 99.", {"7.5"}),  # A difference.
+        ("85.0% of records had it.", {"85.0"}),  # A percentage: 100% less the 15.0% missing.
+        ("Together 23 records lacked it.", {"23"}),  # A sum: 3 + 20.
+    ],
+    ids=["difference", "percentage", "sum"],
+)
+def test_numbers_worked_out_from_the_check_results_are_flagged(ticket, flagged):
+    # Requirement: every number in a ticket is copied from the check results, never worked out from them.
+    problem = "Coverage is 92.1 and the threshold is 99. Missing on 3 of 20 records (15.0%)."
+
+    assert find_unsupported_numbers(ticket, problem) == flagged
 
 
 def fake_client(stop_reason: str, content: list) -> SimpleNamespace:
@@ -37,10 +67,6 @@ def fake_client(stop_reason: str, content: list) -> SimpleNamespace:
 
 
 PERIOD = "Dates with no data:\n- Nov 1, 2020 to Nov 22, 2020\nDec 24, 2020: 12 events"
-
-
-def test_claude_is_told_to_write_every_date_as_the_check_results_do():
-    assert "Write every date exactly as the input writes dates" in ai_tickets.SYSTEM_PROMPT
 
 
 def test_dates_in_full_from_the_check_results_pass():
@@ -60,7 +86,8 @@ def test_dates_worked_out_or_not_in_the_check_results_are_flagged():
     ("ticket", "flagged"),
     [
         ("On Dec 24 - 12 events arrived.", "Dec 24"),  # No year.
-        ("Nov 1-22, 2020 had no data.", "Nov 1"),  # A range.
+        ("Nov 1-22, 2020 had no data.", "Nov 1-22, 2020"),  # A range, named whole.
+        ("On 1-22 Nov 2020.", "1-22 Nov 2020"),  # A range, day first.
         ("From Dec 24, 2020 to 26.", "Dec 24, 2020 to 26"),  # A range ending in a bare day.
         ("From Dec 24, 2020-26, 2020.", "Dec 24, 2020-26"),
         ("On December 24, 2020.", "December 24, 2020"),  # Month spelled out.
@@ -214,6 +241,14 @@ def test_a_cut_off_ticket_is_not_returned(monkeypatch):
     monkeypatch.setattr(ai_tickets.anthropic, "Anthropic", lambda: fake_client("max_tokens", [text]))
 
     with pytest.raises(RuntimeError, match="cut off"):
+        ai_tickets.draft_ticket("problem")
+
+
+def test_a_ticket_claude_declines_to_write_says_so(monkeypatch):
+    # Requirement: a refusal is shown as a message saying Claude declined, not as a blank or broken ticket.
+    monkeypatch.setattr(ai_tickets.anthropic, "Anthropic", lambda: fake_client("refusal", []))
+
+    with pytest.raises(RuntimeError, match=r"^Claude declined to write this ticket\."):
         ai_tickets.draft_ticket("problem")
 
 

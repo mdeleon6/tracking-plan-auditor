@@ -356,16 +356,6 @@ def test_an_export_with_no_daily_tables_says_to_check_the_table(monkeypatch):
         run_checks.ga4_schema(GA4_SETTINGS)
 
 
-def test_the_export_dates_query_reads_only_daily_tables():
-    from build_sql import ga4_table_dates_sql
-
-    sql = ga4_table_dates_sql("project.dataset.events_*")
-
-    assert "`project.dataset.INFORMATION_SCHEMA.TABLES`" in sql
-    assert "SUBSTR(table_name, 8)" in sql
-    assert "'^[0-9]{8}$'" in sql
-
-
 def test_the_schema_keeps_every_type_a_column_has_across_tables_in_lower_case(monkeypatch):
     rows = pd.DataFrame(
         {
@@ -622,12 +612,6 @@ def test_a_duckdb_plan_folder_cant_list_events_that_differ_only_in_case(tmp_path
 
     with pytest.raises(ValueError, match=r"events\.csv lists Purchase, purchase, which DuckDB reads from the same"):
         plan.check_plan_folder(tmp_path, "duckdb")
-
-
-def test_the_export_dates_leave_out_views():
-    from build_sql import ga4_table_dates_sql
-
-    assert "table_type = 'BASE TABLE'" in ga4_table_dates_sql("project.dataset.events_*")
 
 
 def test_event_names_made_of_digits_are_read_as_names():

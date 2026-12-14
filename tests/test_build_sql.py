@@ -9,6 +9,7 @@ from build_sql import (
     field_present,
     ga4_field_problem,
     ga4_schema_sql,
+    ga4_table_dates_sql,
     item_present,
     value_type_sql,
 )
@@ -320,3 +321,14 @@ def test_ga4_schema_sql_reads_the_columns_of_the_table_a_wildcard_scan_uses():
     assert sql.endswith(
         f"AND field_path IN (SELECT field_path FROM {columns} WHERE table_name IN (SELECT table_name FROM scanned))"
     )
+
+
+def test_the_export_dates_query_reads_only_daily_tables_not_views():
+    # Requirement: the export's first and last days come from its daily tables only (events_YYYYMMDD), never from
+    # intraday tables or views, whose names or contents aren't one day of data.
+    sql = ga4_table_dates_sql("project.dataset.events_*")
+
+    assert "`project.dataset.INFORMATION_SCHEMA.TABLES`" in sql
+    assert "SUBSTR(table_name, 8)" in sql
+    assert "'^[0-9]{8}$'" in sql
+    assert "table_type = 'BASE TABLE'" in sql

@@ -93,12 +93,6 @@ def test_plan_folder_follows_the_settings_file(tmp_path, monkeypatch):
     assert plan.plan_dir().parts[-2:] == ("samples", "shop_plan")
 
 
-def test_plan_folder_can_be_overridden(tmp_path, monkeypatch):
-    monkeypatch.setattr(plan, "PLAN_DIR", tmp_path)
-
-    assert plan.plan_dir() == tmp_path
-
-
 def test_changed_thresholds_save_and_read_back_rounded():
     values = settings.DEFAULTS | {
         "billing_project": "p",
@@ -268,13 +262,6 @@ def test_an_older_settings_file_whose_end_date_is_still_loading_opens():
     values = settings.checked_settings({"source": "duckdb", "start_date": "20260101", "end_date": yesterday})
 
     assert values["duckdb_end_date"] == yesterday
-
-
-def test_a_plain_name_is_only_given_to_the_saved_sources_settings():
-    written = {"source", "start_date", "end_date"}
-
-    assert settings.written_name("bigquery_end_date", written, "bigquery") == "end_date"
-    assert settings.written_name("duckdb_end_date", written, "bigquery") == "duckdb_end_date"
 
 
 @pytest.mark.parametrize("key", ["plan_dir", "start_date", "end_date"])

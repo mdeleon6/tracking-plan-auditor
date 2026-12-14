@@ -129,22 +129,22 @@ def count_flags(ticket: str, problem: str) -> int:
     return len(numbers) + len(dates) + (find_severity(ticket) is None)
 
 
+def numbers_in(text: str) -> set[str]:
+    """Return the numbers in the text, read the same with or without thousands separators (1,533 is 1533)."""
+    return set(re.findall(r"\d+(?:\.\d+)?", re.sub(r"(?<=\d),(?=\d{3})", "", text)))
+
+
 def find_unsupported_numbers(ticket: str, problem: str) -> set[str]:
     """Return numbers in the ticket that do not appear in the problem text."""
-    pattern = r"\d+(?:\.\d+)?"
-    ticket = re.sub(r"(?<=\d),(?=\d{3})", "", ticket)
-    ticket_numbers = set(re.findall(pattern, ticket))
-    problem_numbers = set(re.findall(pattern, problem))
-    return ticket_numbers - problem_numbers
+    return numbers_in(ticket) - numbers_in(problem)
 
 
 # A date as the check results write every date: a 3-letter month, the day and the year, like Nov 1, 2020.
 FULL_DATE = re.compile(r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}, \d{4}(?!\d)")
 # The end of a stretch written as a bare day after a full date, like Nov 1, 2020 to 22 or Nov 1, 2020-22. A number
 # followed by a word or another number, like Nov 1, 2020 - 12 events, is a count, not a day.
-BARE_END = re.compile(
-    r"\s*(?:-|\u2013|\u2014|to|through|until|till)\s*\d{1,2}(?!\d)(?:st|nd|rd|th)?(?!\s*[A-Za-z0-9/])"
-)
+RANGE_TO = r"\s*(?:-|\u2013|\u2014|to|through|until|till)\s*"
+BARE_END = re.compile(rf"{RANGE_TO}\d{{1,2}}(?!\d)(?:st|nd|rd|th)?(?!\s*[A-Za-z0-9/])")
 MONTH = (
     r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|"
     r"Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?![a-z])"
@@ -154,9 +154,12 @@ MONTH = (
 # A year that is the start of a date in numbers (2020-11-03) isn't the year of the words before it, so it is left for
 # that date to be read whole.
 YEAR = r"\d{4}(?!\d|[-/]\d)"
+DAY = r"\d{1,2}(?!\d)(?:st|nd|rd|th)?"
+# A stretch of days in one month is read whole, like Nov 1-22, 2020 or 1-22 Nov: the date flagged is the one written.
+# As in BARE_END, a number after the dash followed by a word, like Dec 24 - 12 events, is a count, not a day.
 OTHER_DATE = re.compile(
-    rf"\b{MONTH}\.?\s*\d{{1,2}}(?!\d)(?:st|nd|rd|th)?(?:,?\s*{YEAR})?"
-    rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?{MONTH}\.?(?:,?\s*{YEAR})?"
+    rf"\b{MONTH}\.?\s*{DAY}(?:{RANGE_TO}{DAY}(?=,?\s*{YEAR}|(?!\s*[A-Za-z0-9/])))?(?:,?\s*{YEAR})?"
+    rf"|\b(?:{DAY}{RANGE_TO})?{DAY}\s+(?:of\s+)?{MONTH}\.?(?:,?\s*{YEAR})?"
     r"|\b\d{4}-\d{1,2}-\d{1,2}\b"
     r"|\b\d{1,2}/\d{1,2}/\d{2,4}\b"
     r"|\b(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\b"

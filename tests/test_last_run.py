@@ -93,11 +93,14 @@ def test_a_run_made_with_other_plan_files_is_not_shown_but_comes_back_when_they_
     assert new_session().session_state["drafts"] == {"events_1": "A drafted ticket"}
 
 
-def test_an_excel_lock_file_does_not_drop_the_run(plan_copy):
+def test_other_files_in_the_plan_folder_do_not_drop_the_run(plan_copy):
+    # Requirement: only the plan files the audit reads decide whether a saved run is current: not Excel's lock file
+    # for an open plan file, nor notes kept next to the plan.
     assert (
         not AppTest.from_function(save_a_run_with_a_draft, args=(pickle.loads(SNAPSHOT.read_bytes()),)).run().exception
     )
     (plan_copy / "~$events.csv").write_bytes(b"lock")
+    (plan_copy / "notes.csv").write_text("anything", encoding="utf-8")
 
     assert "results" in new_session().session_state
 
@@ -496,14 +499,6 @@ def test_a_new_run_deletes_older_runs_and_leftovers_beyond_what_it_keeps(plan_co
 
     assert sorted(run["run_id"] for run in saved_runs()) == sorted([newer.session_state["run_id"], "other2", "other3"])
     assert not list(last_run.RUNS.glob("*.new"))
-
-
-def test_other_files_in_the_plan_folder_do_not_change_the_fingerprint(plan_copy):
-    before = last_run.inputs_fingerprint()
-    (plan_copy / "notes.csv").write_text("anything", encoding="utf-8")
-    (plan_copy / "~$events.csv").write_bytes(b"lock")
-
-    assert last_run.inputs_fingerprint() == before
 
 
 def keep_a_run_that_cant_be_fingerprinted(results: dict) -> None:

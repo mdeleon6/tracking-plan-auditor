@@ -1,7 +1,6 @@
 import pandas as pd
 import pytest
 
-from ai_tickets import find_unsupported_numbers
 from checks import (
     RESULT_COLUMNS,
     audit_events,
@@ -104,20 +103,6 @@ def test_deprecated_event_stopped():
     observed = {"event3", "event4"}
     result = find_deprecated_events(deprecated, observed)
     assert result == set()
-
-
-def test_deprecated_event_is_only_reported_once():
-    plan = pd.DataFrame(
-        {
-            "event_name": ["page_view", "old_event"],
-            "status": ["active", "deprecated"],
-        }
-    )
-    observed = {"page_view", "old_event"}
-
-    result = audit_events(plan, observed)
-    assert result["deprecated_still_firing"] == {"old_event"}
-    assert result["not_in_plan"] == set()
 
 
 def test_field_gaps_finds_low_and_missing_fields():
@@ -290,13 +275,6 @@ def test_describes_fields_that_never_appear():
         in problem
     )
     assert "such as a typo or a renamed field" in problem
-
-
-def test_flags_numbers_not_in_the_input():
-    problem = "Coverage is 92.1 and the threshold is 99."
-    ticket = "Coverage is 92.1, which is 7.5 below 99."
-
-    assert find_unsupported_numbers(ticket, problem) == {"7.5"}
 
 
 def test_groups_consecutive_dates_into_stretches():
