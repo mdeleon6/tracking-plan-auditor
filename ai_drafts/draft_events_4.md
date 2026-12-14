@@ -1,34 +1,38 @@
-# `view_cart` has no rows from Nov 1, 2020 to Jan 31, 2021
+# `view_cart` has 0 rows from Nov 1, 2020 to Jan 31, 2021, though the tracking plan lists it as active
 
 **Event:** view_cart
 **Found by:** · **Date found:** · **Severity:** Medium
 
 ## Description
-The tracking plan lists `view_cart` as an active event, but no `view_cart` rows were received at any point between Nov 1, 2020 and Jan 31, 2021. The automated planned-events check flagged this. That check flags any event that the tracking plan marks as active but that does not appear in the data.
+The tracking plan lists `view_cart` as an active event, but the data has no rows for it from Nov 1, 2020 to Jan 31, 2021. The automated "planned events" check flags any event that the plan marks as active but that never appears in the data. According to the tracking plan, `view_cart` is used in the checkout funnel.
 
-The check results do not show why there are no rows. They also do not show whether customers viewed their carts during this period. Zero rows tells us only that nothing was received for this event. It does not tell us whether the activity happened.
+The check results only show what was received. They do not show whether people viewed their carts during this period or whether the event was sent and then lost.
 
-## Evidence (Nov 1, 2020 – Jan 31, 2021)
-- Rows received for `view_cart` across the whole period: 0.
+## Evidence (Nov 1, 2020 to Jan 31, 2021)
+- Check: planned events. It flags events that the tracking plan lists as active but that never appear in the data.
+- `view_cart` rows received in the whole period: 0.
 - Tracking plan status for `view_cart`: active.
 - Tracking plan usage for `view_cart`: checkout funnel.
-- Source: automated planned-events check.
+- Not in the check results:
+  - The date the tracking plan expected `view_cart` to start being sent.
+  - Whether other checkout funnel events arrived in this period.
+  - Any data from before Nov 1, 2020 or after Jan 31, 2021.
 
 ## Impact
-According to the tracking plan, the checkout funnel uses `view_cart`. With no rows received, any checkout funnel report for this period will have no data at the `view_cart` step. Any step-to-step rates that start or end at `view_cart` cannot be calculated from this data.
+Any checkout funnel step that uses `view_cart` will show nothing for this period. Drop-off and step-to-step conversion involving the cart view cannot be measured from this data.
 
-The tracking plan sets the severity to Medium, and this ticket keeps that rating. The check results do not say whether overall checkout conversion is calculated through the `view_cart` step. If the overall conversion rate is calculated separately, then only the funnel breakdown is affected, and that matches Medium. If headline conversion numbers do depend on this step, they could not be trusted for this period. In that case the problem would fit High. A next step below asks the plan owner to review the rating.
+The severity is Medium because the tracking plan sets it at Medium. The check results do not show whether any key business number depends on `view_cart`, such as an overall checkout conversion rate. If one does, the problem would meet the High definition, because a key business number could not be trusted. A next step below asks the plan owner to review the rating.
+
+Possible causes include the event never being implemented, being sent under a different name, or being dropped before reaching the data. None of these are confirmed by the check results.
 
 ## Suggested next steps
-- Confirm whether `view_cart` was implemented and live at any time between Nov 1, 2020 and Jan 31, 2021.
-- Check whether cart views could have been recorded under a different event name. This is only a possible explanation and has not been confirmed.
-- Confirm whether the "active" status for `view_cart` in the tracking plan is correct for this period.
-- List the checkout funnel reports and metrics that use `view_cart`, and note which of them are used for decisions.
-- Ask the tracking plan owner to review the Medium rating, based on whether any headline conversion rate depends on the `view_cart` step.
+- Confirm whether `view_cart` was ever implemented and when it was expected to start sending data.
+- Check whether cart views are being recorded under a different event name. If so, either update the tracking plan or correct the event name.
+- Find out which checkout funnel reports or metrics use `view_cart`, and whether any of them feed a key business number such as a conversion rate.
+- Ask the tracking plan owner to review the Medium rating. If a key conversion rate relies on `view_cart`, the rating may need to be High.
+- Find out whether `view_cart` data exists outside Nov 1, 2020 to Jan 31, 2021. The check results do not cover other periods.
 
 ## Acceptance criteria
-- One of the following is true:
-  - `view_cart` rows are received in the data, and the planned-events check no longer flags the event.
-  - The tracking plan is updated to show that `view_cart` was not active during this period.
-- Checkout funnel reports covering Nov 1, 2020 to Jan 31, 2021 note that no `view_cart` data was received for this period.
-- The tracking plan owner has confirmed or updated the severity rating.
+- `view_cart` rows are received in the data whenever a user views their cart, and the planned events check no longer flags it.
+- The tracking plan matches what is actually sent. Either `view_cart` arrives under the name in the plan, or the plan is updated to show the correct name or status.
+- Any checkout funnel analysis that covers Nov 1, 2020 to Jan 31, 2021 notes that no `view_cart` rows were received in that period.

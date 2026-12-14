@@ -91,14 +91,7 @@ for number, problem in enumerate(problems[check], start=1):
                             icon=":material/warning:",
                         )
                     else:
-                        if not kept and last_run.can_save():
-                            st.warning(
-                                "This draft wasn't kept for next time, as another tab has since saved a newer run. "
-                                "Download it below before refreshing the page: a refresh shows the newer run, "
-                                "without this draft.",
-                                icon=":material/warning:",
-                            )
-                        elif not kept:
+                        if not kept:
                             st.warning(
                                 "This draft wasn't kept for next time, as this run isn't saved. Download it below "
                                 "to keep it, and run the audit again to keep drafts for next time.",

@@ -196,19 +196,29 @@ def test_results_page_lists_the_dates_each_event_had_no_data():
     ]
 
 
-def test_saving_settings_drops_the_saved_run(tmp_path, monkeypatch):
+def saved_run_file(content: bytes, inputs: str = "other inputs") -> Path:
+    """Write a saved run's file, named as one made with the given inputs' fingerprint."""
+    import last_run
+
+    last_run.RUNS.mkdir(exist_ok=True)
+    path = last_run.run_file(inputs, "saved")
+    path.write_bytes(content)
+    return path
+
+
+def test_saving_settings_drops_a_run_it_cant_check_and_an_unreadable_saved_run(tmp_path, monkeypatch):
     import last_run
 
     page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
     page.session_state["results"] = pickle.loads(SNAPSHOT.read_bytes())
-    last_run.LAST_RUN.write_bytes(b"a saved run")
+    saved = saved_run_file(b"a saved run", last_run.inputs_fingerprint())
 
     change_billing_project(page)
     page = save_settings(page)
 
     assert not page.exception
     assert "results" not in page.session_state
-    assert not last_run.LAST_RUN.exists()
+    assert not saved.exists()
 
 
 def test_saving_unchanged_settings_keeps_the_run_and_its_drafts(tmp_path, monkeypatch):
@@ -217,13 +227,13 @@ def test_saving_unchanged_settings_keeps_the_run_and_its_drafts(tmp_path, monkey
     page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
     before = copy.read_bytes()
     page.session_state["results"] = pickle.loads(SNAPSHOT.read_bytes())
-    last_run.LAST_RUN.write_bytes(b"a saved run")
+    saved = saved_run_file(b"a saved run", last_run.inputs_fingerprint())
 
     page = save_settings(page)
 
     assert not page.exception
     assert "results" in page.session_state
-    assert last_run.LAST_RUN.read_bytes() == b"a saved run"
+    assert saved.read_bytes() == b"a saved run"
     assert copy.read_bytes() == before
     assert page.success[0].value == "No changes to save. The last run is kept."
 
@@ -571,7 +581,6 @@ def test_setup_can_switch_source_and_replace_the_plan_in_the_same_folder(tmp_pat
 
 
 def results_page_with_a_run_that_will_fail(monkeypatch, inputs: str | None) -> AppTest:
-    import last_run
     import run_checks
 
     def unreachable():
@@ -582,7 +591,7 @@ def results_page_with_a_run_that_will_fail(monkeypatch, inputs: str | None) -> A
     page.session_state["results"] = pickle.loads(SNAPSHOT.read_bytes())
     page.session_state["drafts"] = {"events_1": "A paid draft"}
     page.session_state["inputs"] = inputs
-    last_run.LAST_RUN.write_bytes(b"the saved run")
+    saved_run_file(b"the saved run")
     return page.run()
 
 
@@ -597,7 +606,7 @@ def test_a_failed_run_keeps_the_last_run_and_its_drafts(monkeypatch):
     assert "The results below are from the last run that worked." in page.error[0].value
     assert page.session_state["drafts"] == {"events_1": "A paid draft"}
     assert "Required fields below 99%" in [heading.value for heading in page.subheader]
-    assert last_run.LAST_RUN.read_bytes() == b"the saved run"
+    assert last_run.run_file("other inputs", "saved").read_bytes() == b"the saved run"
 
 
 def test_a_failed_run_drops_a_last_run_made_with_other_settings_or_plan_files(monkeypatch):
@@ -611,8 +620,8 @@ def test_a_failed_run_drops_a_last_run_made_with_other_settings_or_plan_files(mo
     assert page.error[0].value == "BigQuery could not run the query: Service unavailable."
     assert "results" not in page.session_state
     assert "drafts" not in page.session_state
-    # The file may hold another tab's run, so only the session's copy is dropped.
-    assert last_run.LAST_RUN.read_bytes() == b"the saved run"
+    # Only the session's copy is dropped: the run keeps its file, and comes back if it matches again.
+    assert last_run.run_file("other inputs", "saved").read_bytes() == b"the saved run"
 
 
 def test_a_failed_run_drops_a_last_run_it_cant_compare_with_unreadable_settings(monkeypatch):
@@ -650,8 +659,6 @@ def test_setup_fills_in_the_chosen_sources_plan_folder_and_dates(tmp_path, monke
 def test_replacing_the_other_sources_plan_keeps_the_saved_run(tmp_path, monkeypatch):
     import shutil
 
-    import last_run
-
     shop_plan = tmp_path / "shop_plan"
     shutil.copytree(ROOT / "samples" / "shop_plan", shop_plan)
     copy = tmp_path / "settings.toml"
@@ -661,7 +668,7 @@ def test_replacing_the_other_sources_plan_keeps_the_saved_run(tmp_path, monkeypa
     monkeypatch.setattr(settings, "SETTINGS_PATH", copy)
     page = AppTest.from_file(str(ROOT / "app_pages" / "setup.py"), default_timeout=60)
     page.session_state["results"] = pickle.loads(SNAPSHOT.read_bytes())
-    last_run.LAST_RUN.write_bytes(b"the saved BigQuery run")
+    saved = saved_run_file(b"the saved BigQuery run")
     page = choose_duckdb(page.run())
 
     content = (ROOT / "samples" / "shop_plan" / "events.csv").read_bytes() + b"\n"
@@ -672,7 +679,7 @@ def test_replacing_the_other_sources_plan_keeps_the_saved_run(tmp_path, monkeypa
     assert (shop_plan / "events.csv").read_bytes() == content
     assert "Save settings with DuckDB to audit with it." in page.success[0].value
     assert "results" in page.session_state
-    assert last_run.LAST_RUN.read_bytes() == b"the saved BigQuery run"
+    assert saved.read_bytes() == b"the saved BigQuery run"
 
 
 @pytest.mark.parametrize(
@@ -751,7 +758,6 @@ def test_an_upload_into_a_folder_both_sources_use_says_to_save_the_new_source_fi
 def test_uploading_a_plan_file_the_folder_already_holds_keeps_the_run(tmp_path, monkeypatch):
     import shutil
 
-    import last_run
     import plan
 
     folder = tmp_path / "plan"
@@ -759,7 +765,7 @@ def test_uploading_a_plan_file_the_folder_already_holds_keeps_the_run(tmp_path, 
     monkeypatch.setattr(plan, "PLAN_DIR", folder)
     page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
     page.session_state["results"] = pickle.loads(SNAPSHOT.read_bytes())
-    last_run.LAST_RUN.write_bytes(b"a saved run")
+    saved = saved_run_file(b"a saved run")
     content = (folder / "events.csv").read_bytes()
 
     page.file_uploader(key="upload_bigquery_events.csv_0").set_value(("events.csv", content, "text/csv"))
@@ -768,7 +774,7 @@ def test_uploading_a_plan_file_the_folder_already_holds_keeps_the_run(tmp_path, 
     assert not page.exception
     assert "already holds this file's contents" in page.success[0].value
     assert "results" in page.session_state
-    assert last_run.LAST_RUN.read_bytes() == b"a saved run"
+    assert saved.read_bytes() == b"a saved run"
 
 
 def test_a_run_that_cant_be_fingerprinted_is_shown_but_not_saved(monkeypatch):
@@ -786,7 +792,7 @@ def test_a_run_that_cant_be_fingerprinted_is_shown_but_not_saved(monkeypatch):
         "This run couldn't be kept for next time: the settings or tracking plan files couldn't be read"
     )
     assert "Required fields below 99%" in [heading.value for heading in page.subheader]
-    assert not last_run.LAST_RUN.exists()
+    assert not list(last_run.RUNS.glob("*.pkl"))
 
 
 @pytest.mark.parametrize(
@@ -1035,7 +1041,7 @@ def test_changing_a_setting_and_back_brings_the_saved_run_and_its_drafts_back(tm
     page = save_settings(page)
 
     assert "results" not in page.session_state
-    assert last_run.LAST_RUN.exists()
+    assert list(last_run.RUNS.glob("*.pkl"))
 
     page = page.run()  # The box is a new widget once its saved value changes.
     next(box for box in page.number_input if box.label == "Required field coverage").set_value(coverage)

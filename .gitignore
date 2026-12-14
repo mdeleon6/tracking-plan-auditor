@@ -21,6 +21,4 @@ ai_drafts.new/
 ai_drafts.old/
 
 # The last audit run and its drafts, kept between app sessions (see last_run.py)
-last_run.pkl
-last_run.pkl.*.new
-last_run.pkl.lock
+last_runs/

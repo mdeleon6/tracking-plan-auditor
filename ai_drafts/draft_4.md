@@ -1,87 +1,67 @@
 # 7.9% of purchases are missing `transaction_id`, `value`, `purchase_revenue`, `tax` and `payment_type` from Nov 1, 2020 to Jan 31, 2021
 
 **Event:** purchase
-**Found by:** · **Date found:** · **Severity:** High
+**Found by:**
+**Date found:**
+**Severity:** High
 
 ## Description
-An automated required field coverage check flags a field when it is present on fewer than 99% of events. Five fields on the `purchase` event are flagged: `transaction_id`, `value`, `purchase_revenue`, `tax` and `payment_type`. Each is present on 92.1% of purchase events and missing on 7.9%. That leaves each field 6.9 percentage points short of the 99% threshold.
+Five required fields on the `purchase` event are each missing on 7.9% of purchases from Nov 1, 2020 to Jan 31, 2021. The fields are `transaction_id`, `value`, `purchase_revenue`, `tax` and `payment_type`. Each has 92.1% coverage, meaning it is present on 92.1% of purchases. The required level is 99%, so each field is 6.9 percentage points short.
 
-The five fields are not missing at random. Each one is missing on 450 records, and every pair of these fields is missing together on 450 records. This means the same 450 purchase events are missing all five fields at once. These same 450 records are also missing `shipping_tier`.
+These fields go missing together. Each one is missing on 450 records. For every pair of the five fields, the check results count 450 records missing both. So the same 450 purchases are missing all five fields. If the fields went missing independently, the check would expect about 36 records per pair. All 450 of these purchases are also missing `shipping_tier`.
 
-Most of the missing records are concentrated in two periods:
-- **Dec 30, 2020.** Coverage dropped on this day and was back to normal on the next day with data.
-- **Jan 26, 2021 onward.** Coverage dropped and stayed low through the end of the data period.
+The missing records cluster in two periods:
+- **Dec 30, 2020:** coverage dropped for one day, then returned to normal on the next day with data.
+- **Jan 26, 2021 to Jan 31, 2021:** coverage dropped and stayed low through the end of the data period. It was 40.0% on Jan 26, 2021, 22.2% on Jan 27, 2021, 7.2% on Jan 28, 2021 and 11.1% on Jan 29, 2021.
 
-The cause is not known.
+These two periods account for 247 of the 450 records. The rest are on other days, and the check results do not break them down by day.
 
-## Evidence (Nov 1, 2020 – Jan 31, 2021)
+The check results do not show why these fields are missing. Seeing the fields missing together does not by itself prove they share a cause.
 
-**Overall coverage**
-- Each of `transaction_id`, `value`, `purchase_revenue`, `tax` and `payment_type` has 92.1% coverage, measured per event.
-- Each field is missing on 450 records.
-- The total number of purchase events in the period is not included in the check results.
+## Evidence (Nov 1, 2020 to Jan 31, 2021)
+- **Overall:** `transaction_id`, `value`, `purchase_revenue`, `tax` and `payment_type` each have 92.1% coverage. The 99% threshold is missed by 6.9 percentage points. Each field is missing on 450 records.
+- **Shared missing records:** every pair of the five fields has 450 records missing both. About 36 per pair would be expected if they went missing independently.
+- **Overlap with `shipping_tier`:** each of the five fields has 450 records missing both it and `shipping_tier`.
+  - `shipping_tier` is missing on 1533 records.
+  - About 121 shared records would be expected if they went missing independently.
+  - The check results do not show `shipping_tier` coverage or whether that field was flagged.
+- **Days far below the fields' typical daily coverage of 96.3%:** all five fields were flagged on these days, which together have 247 missing records. Each drop is more than 10 percentage points and too large to be chance, based on a binomial test corrected for the number of days and fields checked.
+  - Dec 30, 2020: 22 of 37 purchases had the fields (59.5%).
+  - Jan 26, 2021 to Jan 31, 2021: 50 of 282 purchases had the fields (17.7%).
+- **Days far below the previous 7 days with data combined:** each drop is more than 10 percentage points and too large to be chance. All five fields show identical figures on each day.
 
-**Fields missing together**
-- Every pair of the five flagged fields is missing together on 450 records. About 36 would be expected if the fields went missing independently.
-- Each of the five flagged fields is missing together with `shipping_tier` on 450 records. About 121 would be expected if they went missing independently.
-- `shipping_tier` is missing on 1533 records. It is not one of the fields flagged in these check results, and its coverage percentage is not given.
-
-**Days far below typical coverage**
-- The five fields have a typical daily coverage of 96.3%.
-- The check flagged days where coverage was more than 10 points below that typical level and the drop was too large to be chance:
-  - Dec 30, 2020: 22 of 37 had the fields (59.5%).
-  - Jan 26, 2021 to Jan 31, 2021: 50 of 282 had the fields (17.7%).
-- 247 of the 450 missing records fall on these days. The check results do not break down the other missing records by day.
-
-**Days far below the previous 7 days**
-The check also compared each day with the previous 7 days with data, combined. The results below are identical for all five fields.
-
-| Date | Had the fields | Coverage | Previous 7 days combined | Next day with data |
+| Day | Coverage | Previous 7 days combined | Next day with data | Status on next day with data |
 |---|---|---|---|---|
-| Dec 30, 2020 | 22 of 37 | 59.5% | 98.0% | 100.0% (back within 10 points) |
-| Jan 26, 2021 | 22 of 55 | 40.0% | 91.5% | 22.2% (still more than 10 points below) |
-| Jan 27, 2021 | 12 of 54 | 22.2% | 85.1% | 7.2% (still more than 10 points below) |
-| Jan 28, 2021 | 5 of 69 | 7.2% | 76.1% | 11.1% (still more than 10 points below) |
-| Jan 29, 2021 | 6 of 54 | 11.1% | 62.2% | 16.1% (still more than 10 points below) |
+| Dec 30, 2020 | 22 of 37 (59.5%) | 98.0% | 100.0% | Back within 10 points |
+| Jan 26, 2021 | 22 of 55 (40.0%) | 91.5% | 22.2% | Still more than 10 points below |
+| Jan 27, 2021 | 12 of 54 (22.2%) | 85.1% | 7.2% | Still more than 10 points below |
+| Jan 28, 2021 | 5 of 69 (7.2%) | 76.1% | 11.1% | Still more than 10 points below |
+| Jan 29, 2021 | 6 of 54 (11.1%) | 62.2% | 16.1% | Still more than 10 points below |
 
-- The "previous 7 days combined" figure falls from Jan 26, 2021 to Jan 29, 2021 because it includes the low days that came before.
-- The check notes that once a lower level becomes normal, later days are no longer flagged. The absence of individual flags after Jan 29, 2021 therefore does not mean coverage recovered.
-- The individual-day results in the check results end at Jan 29, 2021. Results for any later days in the period are missing, and the check results do not give the date of the "next day with data" in any row.
-
-**Source**
-- Automated required field coverage check, with a 99% threshold, a binomial test for daily drops, and correction for the number of days and fields checked.
+- **Days after Jan 29, 2021:** the previous-7-days check does not flag any later day individually. The check results note that once a lower level becomes normal, later days are no longer flagged, so this does not mean coverage recovered. The next day with data after Jan 29, 2021 had 16.1% coverage, but its date is missing from the check results. These later days fall within the Jan 26, 2021 to Jan 31, 2021 period above, which had 17.7% coverage.
+- **After the data period:** the data ends on Jan 31, 2021. The check results do not show whether coverage recovered after that date.
 
 ## Impact
-These five fields feed key business numbers:
+This is **High** because the missing fields feed key business numbers.
+- **Revenue and average order value:** these depend on `value` and `purchase_revenue`. For 450 purchases, both are missing, so revenue and average order value cannot be trusted for this period.
+- **Order counts:** these depend on `transaction_id`, which is also used to remove duplicate purchases and to match orders to the order system. Without it, these 450 purchases cannot be checked for duplicates or matched to an order. This means order counts cannot be trusted either.
+- **Tax reporting:** revenue before and after tax depends on `tax`.
+- **Payment type breakdowns:** orders and revenue split by payment type depend on `payment_type`.
 
-| Field | Used in |
-|---|---|
-| `transaction_id` | Order counts, removing duplicate purchases, matching orders to the order system |
-| `value` | Revenue, average order value |
-| `purchase_revenue` | Revenue, average order value |
-| `tax` | Revenue before and after tax |
-| `payment_type` | Orders and revenue by payment type |
+The problem is worst from Jan 26, 2021 to Jan 31, 2021, when only 17.7% of purchases had these fields. Any reporting on that period is heavily affected. Comparisons between that period and earlier periods will also be misleading.
 
-The 450 affected records carry no `value`, `purchase_revenue` or `tax`, so they cannot contribute to revenue figures. With no `transaction_id`, they also cannot be:
-- deduplicated,
-- counted in order counts that rely on `transaction_id`, or
-- matched to the order system.
-
-It is not known whether these records are real, unique purchases or duplicates. Either way, revenue, order counts and average order value for this period cannot be trusted as reported. The Jan 26, 2021 to Jan 31, 2021 data is the most affected, and the check results do not show whether the problem continued after Jan 31, 2021.
-
-Because revenue, order counts and average order value all depend on these fields, this is **High** severity.
-
-The five fields are always missing together, which might point to one shared source, such as a single part of the purchase tracking that failed on these records. This is possible and unconfirmed. Fields missing at the same time do not prove a shared cause.
+The purchases that do have these fields should not be taken to mean totals are complete or unaffected.
 
 ## Suggested next steps
-- **Compare with the order system.** Compare order counts and revenue from the order system with tracked purchases for Dec 30, 2020 and for Jan 26, 2021 to Jan 31, 2021. This should show whether the affected records are real orders.
-- **Check for changes on the affected dates.** Find out whether any change to the purchase tracking, the site or the data pipeline was made around Dec 30, 2020 and Jan 26, 2021.
-- **Look for a pattern in the 450 records.** Check what else the 450 records have in common, using the other fields available on these events.
-- **Run the coverage check after Jan 31, 2021.** This will show whether coverage of these five fields recovered or is still low.
-- **Fill in the gaps in the daily results.** Get the individual-day coverage for the days after Jan 29, 2021 up to Jan 31, 2021, which are not in the check results.
-- **Check whether the `shipping_tier` gap is a separate problem.** `shipping_tier` is missing on 1533 records, which is more than the 450 affected here. Confirm whether this needs its own investigation.
+- **Find out whether coverage recovered after Jan 31, 2021.** The check results end on that date, and the data show no recovery by then.
+- **Look for changes to how the `purchase` event is sent** around Dec 30, 2020 and Jan 26, 2021. Treat any match as a lead to confirm, not as a confirmed cause.
+- **Compare against the order system,** using any method other than `transaction_id`, for Dec 30, 2020 and Jan 26, 2021 to Jan 31, 2021. This shows whether these 450 purchase events are real orders, duplicates or neither.
+- **Investigate the records outside the two flagged periods.** Of the 450, 247 fall in those periods. Get a daily breakdown for the rest to see whether they are spread evenly or form smaller clusters.
+- **Get the daily coverage for the days after Jan 29, 2021** within the Jan 26, 2021 to Jan 31, 2021 period, since the check results do not give those days by date.
+- **Check what the 450 records have in common** beyond the missing fields.
+- **Agree how revenue, order and tax reporting should treat these 450 records** until the gap is fixed. Then note that treatment in reports covering Nov 1, 2020 to Jan 31, 2021.
 
 ## Acceptance criteria
 - `transaction_id`, `value`, `purchase_revenue`, `tax` and `payment_type` each have at least 99% coverage on `purchase` events.
-- No day is flagged as more than 10 points below typical daily coverage, or below the previous 7 days combined, for any of these fields.
-- There is a documented decision on how revenue, order and average order value reporting treats the 450 affected records for Nov 1, 2020 – Jan 31, 2021. For example, they could be recovered from the order system, excluded, or flagged.
+- No days are flagged for these fields by the daily coverage checks.
+- For Nov 1, 2020 to Jan 31, 2021, the 450 affected purchases are either filled in with their missing values or documented, with an agreed rule for how reports handle them.

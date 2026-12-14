@@ -31,31 +31,50 @@ def fake_client(stop_reason: str, content: list) -> SimpleNamespace:
     return SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=lambda **kwargs: reply)))
 
 
-def test_unsupported_dates_catch_days_worked_out_from_a_given_date():
-    problem = "Dates with no data:\n- Nov 1, 2020 to Nov 22, 2020\nDec 9, 2020: 10 of 18"
-
-    ticket = "From Nov 1 \u2013 Dec 8, 2020, then Nov 23, 2020, Nov 1-22 and Nov 1 \u2013 24. Dec 9, 2020 is given. May 2 too."
-
-    assert find_unsupported_dates(ticket, problem) == {"Dec 8, 2020", "Nov 23, 2020", "Nov 24", "May 2"}
+PERIOD = "Dates with no data:\n- Nov 1, 2020 to Nov 22, 2020\nDec 24, 2020: 12 events"
 
 
-def test_unsupported_dates_read_dates_written_day_first_or_in_numbers():
-    problem = "Dates with no data:\n- Nov 1, 2020 to Nov 5, 2020\nDays: 3 of 92."
-
-    ticket = "1 Nov 2020, 5th of November, 2020-11-01, 11/05/2020 and 01/11/2020 are fine."
-    assert find_unsupported_dates(ticket, problem) == set()
-
-    ticket = "From 3 Nov 2020, 2nd of December, 2020-11-03, 11/03/2020 and 3 Mayhem."
-    assert find_unsupported_dates(ticket, problem) == {"Nov 3, 2020", "Dec 2", "11/03/2020"}
+def test_claude_is_told_to_write_every_date_as_the_check_results_do():
+    assert "Write every date exactly as the input writes dates" in ai_tickets.SYSTEM_PROMPT
 
 
-def test_unsupported_dates_check_the_year_when_the_ticket_gives_one():
-    problem = "Flagged days:\n- Jan 2, 2021"
+def test_dates_in_full_from_the_check_results_pass():
+    ticket = "From Nov 1, 2020 to Nov 22, 2020, and on Dec 24, 2020 - 12 events arrived. 12 of 92 days, 1/2 of them."
 
-    assert find_unsupported_dates("January 2, 2021 and Jan 2", problem) == set()
-    assert find_unsupported_dates("Jan 2, 2020", problem) == {"Jan 2, 2020"}
-    assert find_unsupported_dates("Jan 2nd, 2021 and Jan 2nd", problem) == set()
-    assert find_unsupported_dates("Jan 2nd, 2020 and Jan 1st-2nd, 2020", problem) == {"Jan 1, 2020", "Jan 2, 2020"}
+    assert find_unsupported_dates(ticket, PERIOD) == set()
+
+
+def test_dates_worked_out_or_not_in_the_check_results_are_flagged():
+    assert find_unsupported_dates("Data starts on Nov 23, 2020. Dec 8, 2020 too.", PERIOD) == {
+        "Nov 23, 2020",
+        "Dec 8, 2020",
+    }
+
+
+@pytest.mark.parametrize(
+    ("ticket", "flagged"),
+    [
+        ("On Dec 24 - 12 events arrived.", "Dec 24"),  # No year.
+        ("Nov 1-22, 2020 had no data.", "Nov 1"),  # A range.
+        ("From Dec 24, 2020 to 26.", "Dec 24, 2020 to 26"),  # A range ending in a bare day.
+        ("From Dec 24, 2020-26, 2020.", "Dec 24, 2020-26"),
+        ("On December 24, 2020.", "December 24, 2020"),  # Month spelled out.
+        ("On Dec. 24, 2020.", "Dec. 24, 2020"),
+        ("On Dec 24 2020.", "Dec 24 2020"),  # No comma.
+        ("On 24 Dec 2020.", "24 Dec 2020"),  # Day first.
+        ("On the 24th of December.", "24th of December"),
+        ("The 3 Dec. events.", "3 Dec"),
+        ("On 2020-12-24.", "2020-12-24"),  # In numbers.
+        ("On 12/24/2020.", "12/24/2020"),
+        ("event_date 20201224", "20201224"),  # As GA4 stores dates.
+    ],
+)
+def test_dates_not_written_as_the_check_results_write_them_are_flagged(ticket, flagged):
+    assert find_unsupported_dates(ticket, PERIOD) == {flagged}
+
+
+def test_a_count_after_a_date_is_not_read_as_a_day():
+    assert find_unsupported_dates("On Dec 24, 2020 - 12 events, and Dec 24, 2020 to 12 more.", PERIOD) == set()
 
 
 def test_severity_with_a_note_after_it_is_not_read():
@@ -93,7 +112,7 @@ def test_a_flagged_draft_is_sent_back_with_what_is_wrong(monkeypatch):
     assert sent[1][1] == {"role": "assistant", "content": flagged}
     correction = sent[1][2]["content"]
     assert "These numbers are not in the check results: 23." in correction
-    assert "These dates are not in the check results: Nov 23, 2020." in correction
+    assert "These dates are not in the check results, or not written as they write dates: Nov 23, 2020." in correction
     assert "The header has no severity the checks can read." in correction
 
 

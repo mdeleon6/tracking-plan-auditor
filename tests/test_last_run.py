@@ -1,5 +1,6 @@
 """Check the last run and its drafts come back after a refresh, and never when they are stale."""
 
+import os
 import pickle
 import shutil
 from pathlib import Path
@@ -25,6 +26,26 @@ def save_a_run_with_a_draft(results: dict) -> None:
     last_run.save()
 
 
+def saved_runs() -> list[dict]:
+    """Return every readable saved run, newest first."""
+    runs = [last_run.read_run(path) for path in last_run.RUNS.glob("*.pkl")]
+    return sorted((run for run in runs if run), key=lambda run: run["ran_at"], reverse=True)
+
+
+def save_run(run: dict) -> None:
+    """Write a run straight to its file, as an earlier save would have."""
+    last_run.RUNS.mkdir(exist_ok=True)
+    last_run.run_file(run["inputs"], run["run_id"]).write_bytes(pickle.dumps(run))
+
+
+def unreadable_run() -> Path:
+    """Write a cut-short run file, named as one made with the current inputs."""
+    last_run.RUNS.mkdir(exist_ok=True)
+    path = last_run.run_file(last_run.inputs_fingerprint(), "cut-short")
+    path.write_bytes(b"cut short")
+    return path
+
+
 def new_session() -> AppTest:
     """Open the app in a new session, as a browser refresh or an app restart does."""
     return AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=60).run()
@@ -48,7 +69,7 @@ def test_the_last_run_and_its_drafts_come_back_in_a_new_session(plan_copy):
     assert not page.exception
     assert page.session_state["drafts"] == {"events_1": "A drafted ticket"}
     assert set(page.session_state["results"]) == set(results)
-    assert last_run.LAST_RUN.exists()
+    assert len(saved_runs()) == 1
 
 
 def test_a_run_made_with_other_plan_files_is_not_shown_but_comes_back_when_they_do(plan_copy):
@@ -63,7 +84,7 @@ def test_a_run_made_with_other_plan_files_is_not_shown_but_comes_back_when_they_
 
     assert not page.exception
     assert "results" not in page.session_state
-    assert last_run.LAST_RUN.exists()
+    assert len(saved_runs()) == 1
 
     events.write_bytes(original)
 
@@ -80,13 +101,13 @@ def test_an_excel_lock_file_does_not_drop_the_run(plan_copy):
 
 
 def test_an_unreadable_saved_run_is_dropped(plan_copy):
-    last_run.LAST_RUN.write_bytes(b"cut short")
+    path = unreadable_run()
 
     page = new_session()
 
     assert not page.exception
     assert "results" not in page.session_state
-    assert not last_run.LAST_RUN.exists()
+    assert not path.exists()
 
 
 def test_results_and_tickets_say_when_the_run_was_made(plan_copy):
@@ -96,9 +117,8 @@ def test_results_and_tickets_say_when_the_run_was_made(plan_copy):
 
     for name in ("results.py", "tickets.py"):
         page = AppTest.from_file(str(ROOT / "app_pages" / name), default_timeout=60)
-        with open(last_run.LAST_RUN, "rb") as f:
-            for key, value in pickle.load(f).items():
-                page.session_state[key] = value
+        for key, value in saved_runs()[0].items():
+            page.session_state[key] = value
         page.run()
 
         assert not page.exception
@@ -125,22 +145,32 @@ def draft_and_save(key: str) -> None:
     st.session_state["kept"] = last_run.save()
 
 
-def test_an_older_tab_does_not_overwrite_a_newer_run(plan_copy):
+def test_a_draft_on_an_older_run_shows_with_the_newer_run_made_with_the_same_inputs(plan_copy):
     results = pickle.loads(SNAPSHOT.read_bytes())
     older = AppTest.from_function(keep_a_run, args=(results, "older")).run()
     newer = AppTest.from_function(keep_a_run, args=(results, "newer")).run()
-    newer_id = newer.session_state["run_id"]
 
     # The older tab drafts a ticket afterwards.
-    older.session_state["drafts"]["events_1"] = "Draft events_1"
-    script = AppTest.from_function(draft_and_save, args=("events_2",))
+    script = AppTest.from_function(draft_and_save, args=("events_1",))
     for key in ("results", "drafts", "ran_at", "inputs", "run_id"):
         script.session_state[key] = older.session_state[key]
     script = script.run()
 
     assert not script.exception
-    assert script.session_state["kept"] is False
-    assert last_run.read_saved()["run_id"] == newer_id
+    assert script.session_state["kept"] is True
+    page = new_session()
+    assert page.session_state["run_id"] == newer.session_state["run_id"]
+    assert page.session_state["drafts"] == {"events_1": "Draft events_1"}
+
+
+def test_a_new_run_keeps_the_drafts_of_the_run_it_replaces(plan_copy):
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    assert not AppTest.from_function(save_a_run_with_a_draft, args=(results,)).run().exception
+
+    newer = AppTest.from_function(keep_a_run, args=(results, "newer")).run()
+
+    assert newer.session_state["drafts"] == {"events_1": "A drafted ticket"}
+    assert [run["run_id"] for run in saved_runs()] == [newer.session_state["run_id"]]
 
 
 def test_two_tabs_on_the_same_run_keep_each_others_drafts(plan_copy):
@@ -154,8 +184,8 @@ def test_two_tabs_on_the_same_run_keep_each_others_drafts(plan_copy):
             script.session_state[name] = tab.session_state[name]
         assert script.run().session_state["kept"] is True
 
-    assert set(last_run.read_saved()["drafts"]) == {"events_1", "events_2"}
-    assert not list(last_run.LAST_RUN.parent.glob("*.new"))
+    assert set(saved_runs()[0]["drafts"]) == {"events_1", "events_2"}
+    assert not list(last_run.RUNS.glob("*.new"))
 
 
 def test_a_saved_run_locked_for_a_moment_is_kept_for_the_next_page_load(plan_copy, monkeypatch):
@@ -164,7 +194,7 @@ def test_a_saved_run_locked_for_a_moment_is_kept_for_the_next_page_load(plan_cop
     )
 
     def locked(path, *args, **kwargs):
-        if Path(path) == last_run.LAST_RUN:
+        if Path(path).suffix == ".pkl":
             raise PermissionError(13, "The file is in use by another process")
         return open(path, *args, **kwargs)
 
@@ -173,7 +203,7 @@ def test_a_saved_run_locked_for_a_moment_is_kept_for_the_next_page_load(plan_cop
 
     assert not page.exception
     assert "results" not in page.session_state
-    assert last_run.LAST_RUN.exists()
+    assert list(last_run.RUNS.glob("*.pkl"))
 
     monkeypatch.delattr(last_run, "open")
     assert new_session().session_state["drafts"] == {"events_1": "A drafted ticket"}
@@ -197,7 +227,7 @@ def test_a_session_from_before_runs_were_saved_drafts_without_crashing(plan_copy
 
     assert not page.exception
     assert page.session_state["kept"] is False
-    assert not last_run.LAST_RUN.exists()
+    assert not list(last_run.RUNS.glob("*.pkl"))
 
 
 def test_the_save_lock_lets_one_save_in_at_a_time():
@@ -234,7 +264,7 @@ def test_the_save_lock_lets_one_save_in_at_a_time():
 
 def test_a_lock_file_left_behind_does_not_block_saving(plan_copy):
     assert not AppTest.from_function(keep_a_run, args=(pickle.loads(SNAPSHOT.read_bytes()), "run")).run().exception
-    lock = last_run.LAST_RUN.with_name(last_run.LAST_RUN.name + ".lock")
+    lock = last_run.RUNS / ".lock"
     lock.write_bytes(b"left by an app that stopped mid-save")
     tab = new_session()
 
@@ -244,12 +274,13 @@ def test_a_lock_file_left_behind_does_not_block_saving(plan_copy):
     script = script.run()
 
     assert script.session_state["kept"] is True
-    assert set(last_run.read_saved()["drafts"]) == {"events_1"}
+    assert set(saved_runs()[0]["drafts"]) == {"events_1"}
 
 
 def test_a_save_waits_for_another_copy_of_the_app(plan_copy, monkeypatch):
     monkeypatch.setattr(last_run, "LOCK_WAIT_SECONDS", 0.2)
-    lock = last_run.LAST_RUN.with_name(last_run.LAST_RUN.name + ".lock")
+    last_run.RUNS.mkdir()
+    lock = last_run.RUNS / ".lock"
 
     # Another copy of the app holds the lock through a handle of its own.
     with open(lock, "a+b") as other_app:
@@ -328,17 +359,22 @@ def test_a_session_run_made_with_the_same_inputs_is_kept(plan_copy):
     assert page.session_state["drafts"] == {"events_1": "A draft"}
 
 
-def test_a_newer_run_made_with_other_inputs_is_replaced_by_this_tabs_run(plan_copy):
+def test_tabs_on_other_inputs_never_replace_each_others_runs(plan_copy):
     results = pickle.loads(SNAPSHOT.read_bytes())
     older = AppTest.from_function(keep_a_run, args=(results, "older")).run()
     events = plan_copy / "events.csv"
     original = events.read_bytes()
 
-    # Another tab runs on other plan files, then they are changed back, so the older tab's run matches again.
+    # Another tab runs on other plan files and drafts a ticket, then they are changed back.
     events.write_bytes(original + b"\n")
-    assert not AppTest.from_function(keep_a_run, args=(results, "newer")).run().exception
+    other = AppTest.from_function(keep_a_run, args=(results, "other")).run()
+    script = AppTest.from_function(draft_and_save, args=("events_2",))
+    for key in ("results", "drafts", "ran_at", "inputs", "run_id"):
+        script.session_state[key] = other.session_state[key]
+    assert script.run().session_state["kept"] is True
     events.write_bytes(original)
 
+    # The first tab drafts a ticket on its own run.
     script = AppTest.from_function(draft_and_save, args=("events_1",))
     for key in ("results", "drafts", "ran_at", "inputs", "run_id"):
         script.session_state[key] = older.session_state[key]
@@ -346,8 +382,9 @@ def test_a_newer_run_made_with_other_inputs_is_replaced_by_this_tabs_run(plan_co
 
     assert not script.exception
     assert script.session_state["kept"] is True
-    assert last_run.read_saved()["run_id"] == older.session_state["run_id"]
     assert new_session().session_state["drafts"] == {"events_1": "Draft events_1"}
+    events.write_bytes(original + b"\n")
+    assert new_session().session_state["drafts"] == {"events_2": "Draft events_2"}
 
 
 def keep_a_run_made_before_the_plan_changed(results: dict, events: str) -> None:
@@ -379,32 +416,16 @@ def test_a_run_out_of_date_when_it_finishes_does_not_replace_the_saved_run(plan_
     assert not page.exception
     assert page.session_state["message"].startswith("the settings, tracking plan files or data changed while it ran")
     assert "results" in page.session_state
-    assert last_run.read_saved()["run_id"] == current.session_state["run_id"]
+    assert [run["run_id"] for run in saved_runs()] == [current.session_state["run_id"]]
 
 
-def test_a_newer_run_is_kept_while_the_inputs_cant_be_read(plan_copy, monkeypatch):
-    results = pickle.loads(SNAPSHOT.read_bytes())
-    older = AppTest.from_function(keep_a_run, args=(results, "older")).run()
-    newer = AppTest.from_function(keep_a_run, args=(results, "newer")).run()
-    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda: None)
-
-    script = AppTest.from_function(draft_and_save, args=("events_1",))
-    for key in ("results", "drafts", "ran_at", "inputs", "run_id"):
-        script.session_state[key] = older.session_state[key]
-    script = script.run()
-
-    assert script.session_state["kept"] is False
-    assert last_run.read_saved()["run_id"] == newer.session_state["run_id"]
-
-
-def test_a_newer_run_that_failed_to_save_replaces_the_older_one_with_its_first_draft(plan_copy):
+def test_a_run_whose_first_save_failed_is_saved_with_its_first_draft(plan_copy):
     from datetime import timedelta
 
     results = pickle.loads(SNAPSHOT.read_bytes())
     older = AppTest.from_function(keep_a_run, args=(results, "older")).run()
-    older_id = older.session_state["run_id"]
 
-    # A newer run whose own save failed (e.g. the lock was busy), so the file still holds the older run.
+    # A newer run whose own save failed (e.g. the lock was busy).
     script = AppTest.from_function(draft_and_save, args=("events_1",))
     for name in ("results", "inputs"):
         script.session_state[name] = older.session_state[name]
@@ -414,9 +435,27 @@ def test_a_newer_run_that_failed_to_save_replaces_the_older_one_with_its_first_d
     script = script.run()
 
     assert script.session_state["kept"] is True
-    saved = last_run.read_saved()
-    assert (saved["run_id"], set(saved["drafts"])) == ("newer", {"events_1"})
-    assert saved["run_id"] != older_id
+    newest = saved_runs()[0]
+    assert (newest["run_id"], set(newest["drafts"])) == ("newer", {"events_1"})
+    assert new_session().session_state["run_id"] == "newer"
+
+
+def test_a_new_run_deletes_older_runs_and_leftovers_beyond_what_it_keeps(plan_copy, monkeypatch):
+    monkeypatch.setattr(last_run, "KEEP_RUNS", 3)
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    first = AppTest.from_function(keep_a_run, args=(results, "first")).run()
+    template = {key: first.session_state[key] for key in last_run.KEYS}
+    # Runs made with other inputs, the oldest saved first.
+    for number in range(4):
+        save_run(template | {"inputs": f"other inputs {number}", "run_id": f"other{number}"})
+        path = last_run.run_file(f"other inputs {number}", f"other{number}")
+        os.utime(path, ns=(number * 1_000_000_000, number * 1_000_000_000))
+    (last_run.RUNS / "left by a crash.pkl.1234.new").write_bytes(b"half a run")
+
+    newer = AppTest.from_function(keep_a_run, args=(results, "newer")).run()
+
+    assert sorted(run["run_id"] for run in saved_runs()) == sorted([newer.session_state["run_id"], "other2", "other3"])
+    assert not list(last_run.RUNS.glob("*.new"))
 
 
 def test_other_files_in_the_plan_folder_do_not_change_the_fingerprint(plan_copy):
@@ -455,7 +494,7 @@ def test_a_run_that_cant_be_fingerprinted_is_shown_once_and_never_saved(plan_cop
 
     assert not page.exception
     assert "results" not in page.session_state
-    assert not last_run.LAST_RUN.exists()
+    assert not list(last_run.RUNS.glob("*.pkl"))
 
 
 def test_a_run_is_hidden_while_the_inputs_cant_be_read_and_comes_back_once_they_can(plan_copy, monkeypatch):
@@ -471,7 +510,7 @@ def test_a_run_is_hidden_while_the_inputs_cant_be_read_and_comes_back_once_they_
 
     assert not page.exception
     assert "results" not in page.session_state
-    assert last_run.LAST_RUN.exists()
+    assert len(saved_runs()) == 1
 
     monkeypatch.setattr(last_run, "inputs_fingerprint", fingerprint)
     page = page.run()
@@ -489,45 +528,30 @@ def test_a_run_that_cant_be_fingerprinted_is_dropped_once_the_inputs_can_be_read
 
 
 def test_an_unreadable_saved_run_is_only_deleted_under_the_lock(plan_copy, monkeypatch):
-    last_run.LAST_RUN.write_bytes(b"cut short")
+    path = unreadable_run()
     monkeypatch.setattr(last_run, "LOCK_WAIT_SECONDS", 0.2)
 
     with last_run.save_lock():  # Another tab is saving.
         page = new_session()
         assert not page.exception
-        assert last_run.LAST_RUN.exists()
+        assert path.exists()
 
     assert not new_session().exception
-    assert not last_run.LAST_RUN.exists()
+    assert not path.exists()
 
 
-def test_reading_the_saved_run_waits_for_a_save(plan_copy, monkeypatch):
-    monkeypatch.setattr(last_run, "LOCK_WAIT_SECONDS", 0.2)
-
-    with last_run.save_lock(), pytest.raises(OSError, match="another tab is still saving"):
-        last_run.read_saved()
-
-
-def test_runs_either_side_of_the_clocks_going_back_compare_in_the_right_order(plan_copy):
+def test_the_newest_run_is_shown_even_across_the_clocks_going_back(plan_copy):
     from datetime import datetime, timedelta, timezone
 
     results = pickle.loads(SNAPSHOT.read_bytes())
-    older = AppTest.from_function(keep_a_run, args=(results, "older")).run()
-    # The saved run at 1:30 summer time; this tab's run 40 minutes later, at 1:10 winter time.
-    saved = last_run.read_saved()
-    saved["ran_at"] = datetime(2026, 11, 1, 1, 30, tzinfo=timezone(timedelta(hours=-4)))
-    last_run.LAST_RUN.write_bytes(pickle.dumps(saved))
+    tab = AppTest.from_function(keep_a_run, args=(results, "run")).run()
+    run = {key: tab.session_state[key] for key in last_run.KEYS}
+    # One run at 1:30 summer time, and one 40 minutes later, at 1:10 winter time.
+    save_run(run | {"run_id": "earlier", "ran_at": datetime(2026, 11, 1, 1, 30, tzinfo=timezone(timedelta(hours=-4)))})
+    save_run(run | {"run_id": "later", "ran_at": datetime(2026, 11, 1, 1, 10, tzinfo=timezone(timedelta(hours=-5)))})
+    last_run.run_file(run["inputs"], run["run_id"]).unlink()
 
-    script = AppTest.from_function(draft_and_save, args=("events_1",))
-    for name in ("results", "inputs"):
-        script.session_state[name] = older.session_state[name]
-    script.session_state["drafts"] = {}
-    script.session_state["ran_at"] = datetime(2026, 11, 1, 1, 10, tzinfo=timezone(timedelta(hours=-5)))
-    script.session_state["run_id"] = "later"
-    script = script.run()
-
-    assert script.session_state["kept"] is True
-    assert last_run.read_saved()["run_id"] == "later"
+    assert new_session().session_state["run_id"] == "later"
 
 
 def test_run_times_without_a_time_zone_are_never_compared(plan_copy):
@@ -535,10 +559,11 @@ def test_run_times_without_a_time_zone_are_never_compared(plan_copy):
 
     results = pickle.loads(SNAPSHOT.read_bytes())
     tab = AppTest.from_function(keep_a_run, args=(results, "run")).run()
-    saved = last_run.read_saved()
+    path = last_run.run_file(tab.session_state["inputs"], tab.session_state["run_id"])
+    saved = last_run.read_run(path)
     saved["ran_at"] = datetime(2026, 12, 9, 14, 5)  # As runs were saved before.
-    last_run.LAST_RUN.write_bytes(pickle.dumps(saved))
-    assert last_run.read_saved() is None
+    path.write_bytes(pickle.dumps(saved))
+    assert last_run.read_run(path) is None
 
     script = AppTest.from_function(draft_and_save, args=("events_1",))
     for name in ("results", "drafts", "inputs", "run_id"):

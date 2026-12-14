@@ -41,6 +41,8 @@ A check result only shows what was received. No rows on a day does not prove whe
 
 Only use numbers and dates exactly as they appear in the input. Do not calculate, convert or round any number. Do not work out any date either, such as the day before or after a date you were given, or the days between two dates. If a number or date you would want is missing, say it is missing. Never estimate.
 
+Write every date exactly as the input writes dates: the 3-letter month, the day and the year. Never leave out the year, spell out the month, or write a date any other way. Write a stretch of days as its first and last dates in full, joined by "to", never as a range like a month followed by two days.
+
 Do not invent queries, code, file names, links or people.
 
 Choose severity by what the problem breaks, and give your reason in the Impact section:
@@ -124,63 +126,47 @@ def find_unsupported_numbers(ticket: str, problem: str) -> set[str]:
     return ticket_numbers - problem_numbers
 
 
-MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+# A date as the check results write every date: a 3-letter month, the day and the year, like Nov 1, 2020.
+FULL_DATE = re.compile(r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}, \d{4}(?!\d)")
+# The end of a stretch written as a bare day after a full date, like Nov 1, 2020 to 22 or Nov 1, 2020-22. A number
+# followed by a word or another number, like Nov 1, 2020 - 12 events, is a count, not a day.
+BARE_END = re.compile(
+    r"\s*(?:-|\u2013|\u2014|to|through|until|till)\s*\d{1,2}(?!\d)(?:st|nd|rd|th)?(?!\s*[A-Za-z0-9/])"
+)
 MONTH = (
-    r"(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|"
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|"
     r"Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?![a-z])"
 )
-# A date like Nov 1, Nov 1st, Nov 1, 2020, November 1 or Sept 1, with the end of a range like Nov 1-10 (hyphen or en
-# dash).
-DATE = re.compile(
-    rf"\b{MONTH}\.? (\d{{1,2}})(?!\d)(?:st|nd|rd|th)?"
-    rf"(?:\s?[-\u2013]\s?(\d{{1,2}})(?![\d:])(?:st|nd|rd|th)?)?(?:,? (\d{{4}})(?![\d/-]))?"
+# A date written any other way: without its year (Nov 1), with the month spelled out or the day first (November 1,
+# 2020, 1 Nov, 1st of November), or in numbers (2020-11-01, 11/01/2020, or 20201101 as GA4 stores dates).
+OTHER_DATE = re.compile(
+    rf"\b{MONTH}\.?\s*\d{{1,2}}(?!\d)(?:st|nd|rd|th)?(?:,?\s*\d{{4}}(?!\d))?"
+    rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?{MONTH}\.?(?:,?\s*\d{{4}}(?!\d))?"
+    r"|\b\d{4}-\d{1,2}-\d{1,2}\b"
+    r"|\b\d{1,2}/\d{1,2}/\d{2,4}\b"
+    r"|\b(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\b"
 )
-# A date written day first, like 3 Nov, 3 Nov 2020 or 3rd of November.
-DAY_FIRST = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)? (?:of )?{MONTH}\.?(?:,? (\d{{4}})(?![\d/-]))?")
-# A date in numbers with its year: 2020-11-03, or 11/03/2020, which can be month or day first.
-ISO_DATE = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
-SLASH_DATE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
-
-
-def month_day(month: int, day: int) -> str | None:
-    """Return the month's 3-letter name, or None when month and day can't be a date's."""
-    return MONTHS[month - 1] if 1 <= month <= 12 and 1 <= day <= 31 else None
-
-
-def find_dates(text: str) -> set[tuple[str, int, str | None]]:
-    """Return the dates in text as (month, day, year) with the month shortened to 3 letters, and year None if not given.
-
-    A range like Nov 1-10 gives both ends. Dates written with slashes are left to find_unsupported_dates, as they can
-    be read either way round.
-    """
-    dates = set()
-    for month, day, range_end, year in DATE.findall(text):
-        for each in (day, range_end):
-            if each:
-                dates.add((month[:3], int(each), year or None))
-    for day, month, year in DAY_FIRST.findall(text):
-        dates.add((month[:3], int(day), year or None))
-    for year, month, day in ISO_DATE.findall(text):
-        if name := month_day(int(month), int(day)):
-            dates.add((name, int(day), year))
-    return dates
 
 
 def find_unsupported_dates(ticket: str, problem: str) -> set[str]:
-    """Return the dates in the ticket that are not in the problem text, like Dec 8 or Dec 8, 2020.
+    """Return the dates in the ticket, as it writes them, that aren't written in full as the check results write every
+    date (Nov 1, 2020), or aren't in the check results.
 
-    A date written without its year counts if the problem has that month and day in any year.
+    Holding Claude to the one way the check results write dates keeps the check simple and strict: a date written any
+    other way can't be misread, as it is flagged whatever it says.
     """
-    given = find_dates(problem)
-    days = {(month, day) for month, day, _ in given}
+    given = set(FULL_DATE.findall(problem))
     unsupported = set()
-    for first, second, year in SLASH_DATE.findall(ticket):
-        readings = {(month_day(int(a), int(b)), int(b), year) for a, b in ((first, second), (second, first))}
-        if not readings & given:
-            unsupported.add(f"{first}/{second}/{year}")
-    for month, day, year in find_dates(ticket):
-        if (month, day, year) not in given and not (year is None and (month, day) in days):
-            unsupported.add(f"{month} {day}, {year}" if year else f"{month} {day}")
+    masked = ticket
+    for match in FULL_DATE.finditer(ticket):
+        if match.group() not in given:
+            unsupported.add(match.group())
+        if bare_end := BARE_END.match(ticket, match.end()):
+            unsupported.add(ticket[match.start() : bare_end.end()])
+        # Hidden from OTHER_DATE, which would otherwise read its month and day as a date without a year.
+        masked = masked[: match.start()] + "#" * len(match.group()) + masked[match.end() :]
+    # Shown as written, on one line and without a full stop that ends the sentence.
+    unsupported.update(" ".join(match.group().split()).rstrip(".") for match in OTHER_DATE.finditer(masked))
     return unsupported
 
 
@@ -200,8 +186,10 @@ def draft_issues(ticket: str, problem: str) -> list[str]:
         )
     if dates := find_unsupported_dates(ticket, problem):
         issues.append(
-            f"These dates are not in the check results: {'; '.join(sorted(dates))}. Use only dates exactly as the "
-            "check results give them, and do not work out a date. If a date you need is missing, say it is missing."
+            f"These dates are not in the check results, or not written as they write dates: {'; '.join(sorted(dates))}. "
+            "Use only dates the check results give, each written in full exactly as they write it, with the 3-letter "
+            'month, the day and the year, and a stretch of days as its first and last dates joined by "to". Do not '
+            "work out a date. If a date you need is missing, say it is missing."
         )
     if not find_severity(ticket):
         issues.append(

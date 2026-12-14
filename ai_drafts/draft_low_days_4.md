@@ -1,18 +1,22 @@
-# `add_to_cart` volume fell below 50% of typical on 6 days between Nov 1, 2020 and Jan 31, 2021
+# `add_to_cart` arrived at below 50% of its typical volume on 6 days from Nov 1, 2020 to Jan 3, 2021
 
 **Event:** add_to_cart
 **Found by:** · **Date found:**
 **Severity:** High
 
 ## Description
-The automated low-volume check flagged 6 days on which far fewer `add_to_cart` events arrived than usual. A day is flagged when its count is below 50% of the typical count for that day. "Typical" means the median count for the same weekday within the data period.
+An automated low-volume check flagged 6 days on which far fewer `add_to_cart` events were received than usual. The data period checked runs from Nov 1, 2020 to Jan 31, 2021. A day is flagged when the event count falls below 50% of its typical count. "Typical" means the median count for that weekday.
 
-On two of the flagged days, the count was almost nothing: 0.8% of typical on Nov 1, 2020 and 2.6% of typical on Nov 20, 2020. On the other four flagged days, the count was between 14.5% and 48.4% of typical.
+On the lowest days, almost no events were received:
+- Nov 1, 2020 had 4 events against a typical 473.
+- Nov 20, 2020 had 15 events against a typical 572.
 
-The check results do not show why the counts are low. They cannot tell whether fewer people added items to their carts on these days or whether events were not received. Both remain possible.
+The check results show only what was received. They do not show whether add-to-cart activity was actually low on these days or whether events were not recorded or sent.
 
-## Evidence (Nov 1, 2020 – Jan 31, 2021)
-- Check: low volume (count below 50% of the weekday median).
+This event also has stretches with no rows at all while other events still arrived: Nov 2, 2020 to Nov 15, 2020 and Nov 21, 2020 to Nov 24, 2020. A separate missing-day ticket covers those days, so they are not part of this ticket.
+
+## Evidence (Nov 1, 2020 to Jan 31, 2021)
+- Check: low volume. A day is flagged when the count is below 50% of the median for that weekday.
 - Number of flagged days: 6.
 - Nov 1, 2020: 4 events, typical 473, 0.8% of typical.
 - Nov 16, 2020: 85 events, typical 585, 14.5% of typical.
@@ -20,39 +24,27 @@ The check results do not show why the counts are low. They cannot tell whether f
 - Nov 20, 2020: 15 events, typical 572, 2.6% of typical.
 - Nov 25, 2020: 297 events, typical 665, 44.7% of typical.
 - Jan 3, 2021: 229 events, typical 473, 48.4% of typical.
-- None of the flagged dates has a holiday name next to it in the check results. According to the check results, this means none of them is on the tracking plan's holiday calendar.
-- The check results also list days when `add_to_cart` had no rows at all while other events were still arriving:
-  - Nov 2, 2020 to Nov 15, 2020
-  - Nov 21, 2020 to Nov 24, 2020
-  
-  Those days are covered in a separate missing-day ticket and are not part of this one. The check results do not say whether those days and the flagged days are related.
+- None of the flagged dates has a holiday name next to it, so none of them is on the tracking plan's holiday calendar.
+- The check results do not include counts for other events on these days. They also do not include total `add_to_cart` volume for the period or the share of that volume affected by these days.
 
 ## Impact
-According to the tracking plan, `add_to_cart` feeds three reports:
-- the add-to-cart rate
-- the cart-to-purchase conversion rate
-- the checkout funnel
+According to the tracking plan, `add_to_cart` is used in the add-to-cart rate, the cart-to-purchase conversion rate and the checkout funnel. These are conversion rates, which are key business numbers. That is why this ticket is rated High. The tracking plan also rates this event High if it stopped arriving entirely.
 
-The add-to-cart rate and the cart-to-purchase conversion rate are key business numbers. Both are calculated directly from this event's count. For any reporting period that includes the flagged days, these rates cannot be trusted until the low counts are explained. This is why the severity is High.
+If add-to-cart activity really happened on these days but was not received, both conversion rates and the funnel would be wrong on those days:
+- The add-to-cart rate would look too low.
+- The cart-to-purchase rate could look too high.
 
-The effect could go in either direction:
-- If events were not received, the add-to-cart rate will look too low.
-- If events were not received, the cart-to-purchase rate may look too high, because fewer carts would be counted against the purchases.
-- If the low counts reflect real behavior, the rates may be accurate.
+This could also shift weekly, monthly or period totals that include these days. The check results do not say whether the low counts reflect real behavior or missing events. Until that is known, these rates cannot be trusted for the flagged days.
 
-The check results do not show which of these applies.
-
-The tracking plan rates this event High if it stops arriving entirely. On these 6 days the event did still arrive, but at reduced volume. Rows arriving on a day does not show that the data for that day is complete.
+Five of the 6 flagged days fall in November 2020, the same month as the two no-row stretches in the separate ticket. A shared cause is possible but unconfirmed. Appearing in the same month does not show that these problems are related.
 
 ## Suggested next steps
-- Find out whether the low counts on the 6 flagged days reflect real activity or events that were not received. For example, compare them with other events on the same days, such as `purchase`.
-- Check with the team that owns `add_to_cart` tracking whether any releases, outages or configuration changes affected the event on or around the flagged dates. The check results do not mention any such change.
-- Coordinate with the owner of the separate missing-day ticket. If both issues turn out to have one cause, they can be fixed together. A shared cause is not confirmed.
-- Until this is resolved, mark or exclude the flagged days in reports of add-to-cart rate, cart-to-purchase conversion rate and the checkout funnel.
+- For each flagged day, find out whether add-to-cart activity was actually low or whether events were not recorded or sent.
+- Compare other events on the same 6 days, especially those in the checkout funnel. This would show whether the drop is limited to `add_to_cart`. Those counts are not in the check results.
+- Check with the owner of the separate missing-day ticket whether the November flagged days are linked to the no-row stretches. Treat any link as unconfirmed until it is checked.
+- If missing events can be re-sent or recovered, re-run the low-volume check on the 6 days.
+- Until this is resolved, mark or exclude the flagged days in any report of add-to-cart rate, cart-to-purchase conversion rate or the checkout funnel.
 
 ## Acceptance criteria
-- Each of the 6 flagged days is either:
-  - explained and documented as real behavior, or
-  - corrected so that the `add_to_cart` count is no longer below 50% of its typical count.
-- When the low-volume check is rerun for Nov 1, 2020 to Jan 31, 2021, it reports no unexplained flagged days for `add_to_cart`.
-- Reports that use add-to-cart rate, cart-to-purchase conversion rate or the checkout funnel state how the flagged days are handled.
+- Each of the 6 flagged days is either at or above 50% of its typical count when the low-volume check is re-run, or documented with confirmed evidence that activity was genuinely low on that day.
+- Reports of add-to-cart rate, cart-to-purchase conversion rate and the checkout funnel state how the flagged days are handled for Nov 1, 2020 to Jan 31, 2021.
