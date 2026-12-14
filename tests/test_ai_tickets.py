@@ -141,6 +141,25 @@ def test_a_count_after_a_date_is_not_read_as_a_day():
     assert find_unsupported_dates("On Dec 24, 2020 - 12 events, and Dec 24, 2020 to 12 more.", PERIOD) == set()
 
 
+@pytest.mark.parametrize(
+    ("ticket", "flagged"),
+    [
+        ("Coverage fell on Dec 24, 2020 to 57.0%.", set()),
+        ("Dec 24, 2020 - 57.0% of records.", set()),
+        ("Dec 24, 2020 to 57%.", set()),
+        ("Dec 24, 2020 to 12,000 events.", set()),
+        ("On Dec 24 - 57.0% of them.", {"Dec 24"}),  # Flagged for its missing year only, not as Dec 24 to 57.
+    ],
+    ids=["decimal percent", "after a dash", "whole percent", "thousands", "date without its year"],
+)
+def test_a_value_after_a_date_is_not_read_as_the_end_of_a_range(ticket, flagged):
+    # Requirement: a percentage or a number with decimals or thousands after a date is a value, not a day, so a
+    # ticket copying the check results isn't flagged (a paid correction) and an unsupported date is named as written.
+    problem = "Dec 24, 2020: 57.0% of 12,000 events."
+
+    assert find_unsupported_dates(ticket, problem) == flagged
+
+
 def replying_client(replies: list[str], sent: list) -> SimpleNamespace:
     """Return a stand-in for the Anthropic client that answers with each reply in turn, noting the messages sent."""
     replies = iter(replies)

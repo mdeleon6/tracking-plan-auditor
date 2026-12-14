@@ -1161,3 +1161,63 @@ def test_a_run_that_couldnt_be_saved_survives_its_inputs_changing_and_comes_back
     page = page.run()  # Changed again, now with saving working: the run is saved as it is put away.
 
     assert [(run["run_id"], run["drafts"]) for run in saved_runs()] == [(run_id, {"events_1": "A paid draft"})]
+
+
+def test_a_run_whose_inputs_turn_out_changed_is_never_kept_even_if_they_change_back(plan_copy, monkeypatch):
+    # Requirement: a run whose end check failed and whose inputs are then read and differ may have read some old and
+    # some new, so it is dropped, and never saved as a run made with either, even when they change back.
+    unreachable = ValueError("BigQuery could not be reached: no answer in time.")
+    answers = ["start", unreachable, "changed", "start", "start"]
+    monkeypatch.setattr(last_run, "read_inputs_fingerprint", fingerprints_in_turn(answers))
+    page = AppTest.from_function(keep_a_run_and_then_restore, args=(pickle.loads(SNAPSHOT.read_bytes()),)).run()
+
+    page = page.run()  # The inputs are read, and differ.
+    page = page.run()  # And change back.
+
+    assert not page.exception
+    assert "results" not in page.session_state
+    assert not saved_runs()
+
+
+def test_a_new_run_with_the_same_inputs_saves_the_one_waiting_to_be_confirmed_with_its_drafts(plan_copy, monkeypatch):
+    # Requirement: a run waiting to be confirmed whose inputs a new run reads as unchanged is confirmed then, so the
+    # drafts paid for on it carry over to the new run.
+    unreachable = ValueError("BigQuery could not be reached: no answer in time.")
+    answers = ["start", unreachable, "start", "start", "start"]
+    monkeypatch.setattr(last_run, "read_inputs_fingerprint", fingerprints_in_turn(answers))
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    page = AppTest.from_function(keep_a_run_and_then_restore, args=(results,)).run()
+    page.session_state["drafts"]["events_1"] = "A paid draft"
+    page.session_state[last_run.MINE] = {"events_1"}
+
+    script = AppTest.from_function(run_again, args=(results,))
+    for name in page.session_state:
+        script.session_state[name] = page.session_state[name]
+    script = script.run()
+
+    assert not script.exception
+    assert script.session_state["drafts"] == {"events_1": "A paid draft"}
+    assert [run["drafts"] for run in saved_runs()] == [{"events_1": "A paid draft"}]
+
+
+def run_again(results: dict) -> None:
+    """Run in a session: keep a new run, as Run audit does, with the start fingerprint read as Run audit reads it."""
+    import last_run
+
+    last_run.remember(results, last_run.read_inputs_fingerprint(fresh=True))
+
+
+def test_putting_away_a_fully_saved_run_never_brings_back_a_file_a_newer_run_replaced(plan_copy):
+    # Requirement: a run with nothing unsaved isn't written again when taken off the page, so the file of a run another
+    # tab's newer run (made with the same inputs) replaced doesn't come back and take a place among the runs kept.
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    assert not AppTest.from_function(keep_a_run, args=(results, "older")).run().exception
+    tab = new_session()  # Showing the older run, saved.
+    assert not AppTest.from_function(keep_a_run, args=(results, "newer")).run().exception  # Replaces the older file.
+    newest = saved_runs()[0]["run_id"]
+    calendar = plan_copy / "calendar.csv"
+    calendar.write_bytes(calendar.read_bytes() + b"20201010,A made-up holiday,\n")
+
+    tab.run()  # The inputs changed, so the tab takes its run off the page.
+
+    assert [run["run_id"] for run in saved_runs()] == [newest]

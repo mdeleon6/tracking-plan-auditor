@@ -142,9 +142,11 @@ def find_unsupported_numbers(ticket: str, problem: str) -> set[str]:
 # A date as the check results write every date: a 3-letter month, the day and the year, like Nov 1, 2020.
 FULL_DATE = re.compile(r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}, \d{4}(?!\d)")
 # The end of a stretch written as a bare day after a full date, like Nov 1, 2020 to 22 or Nov 1, 2020-22. A number
-# followed by a word or another number, like Nov 1, 2020 - 12 events, is a count, not a day.
+# followed by a word or another number, like Nov 1, 2020 - 12 events, is a count, not a day; one followed by a percent
+# sign, or a decimal point or comma and a digit, like Nov 1, 2020 to 57.0%, is a value, not a day either.
 RANGE_TO = r"\s*(?:-|\u2013|\u2014|to|through|until|till)\s*"
-BARE_END = re.compile(rf"{RANGE_TO}\d{{1,2}}(?!\d)(?:st|nd|rd|th)?(?!\s*[A-Za-z0-9/])")
+NOT_A_DAY_AFTER = r"(?!\s*[A-Za-z0-9/%]|[.,]\d)"
+BARE_END = re.compile(rf"{RANGE_TO}\d{{1,2}}(?!\d)(?:st|nd|rd|th)?{NOT_A_DAY_AFTER}")
 MONTH = (
     r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|"
     r"Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?![a-z])"
@@ -156,9 +158,10 @@ MONTH = (
 YEAR = r"\d{4}(?!\d|[-/]\d)"
 DAY = r"\d{1,2}(?!\d)(?:st|nd|rd|th)?"
 # A stretch of days in one month is read whole, like Nov 1-22, 2020 or 1-22 Nov: the date flagged is the one written.
-# As in BARE_END, a number after the dash followed by a word, like Dec 24 - 12 events, is a count, not a day.
+# As in BARE_END, a number after the dash followed by a word or a value's sign, like Dec 24 - 12 events or Dec 24 -
+# 57.0%, is a count or a value, not a day.
 OTHER_DATE = re.compile(
-    rf"\b{MONTH}\.?\s*{DAY}(?:{RANGE_TO}{DAY}(?=,?\s*{YEAR}|(?!\s*[A-Za-z0-9/])))?(?:,?\s*{YEAR})?"
+    rf"\b{MONTH}\.?\s*{DAY}(?:{RANGE_TO}{DAY}(?=,?\s*{YEAR}|{NOT_A_DAY_AFTER}))?(?:,?\s*{YEAR})?"
     rf"|\b(?:{DAY}{RANGE_TO})?{DAY}\s+(?:of\s+)?{MONTH}\.?(?:,?\s*{YEAR})?"
     r"|\b\d{4}-\d{1,2}-\d{1,2}\b"
     r"|\b\d{1,2}/\d{1,2}/\d{2,4}\b"
