@@ -522,7 +522,7 @@ def test_a_run_that_cant_be_fingerprinted_is_shown_once_and_never_saved(plan_cop
     page = page.run()
 
     assert not page.exception
-    assert page.session_state["message"].startswith("the settings or tracking plan files couldn't be read")
+    assert page.session_state["message"].startswith("the settings, tracking plan files or data couldn't be read")
     assert "results" in page.session_state
 
     page = page.run()
@@ -815,8 +815,8 @@ def test_when_bigquery_cant_be_asked_the_run_cant_be_checked(monkeypatch, real_e
 
 
 def test_bigquery_not_answering_is_remembered_so_clicks_dont_wait_on_it_again(monkeypatch, real_export_check):
-    # Requirement: while BigQuery can't be reached, a page waits on it at most once per DATA_CHECK_SECONDS, so every
-    # page, Setup included, stays usable (e.g. to switch to DuckDB). A run still asks, as it would query BigQuery too.
+    # Requirement: while BigQuery can't be reached, a page waits on it briefly and at most once per DATA_CHECK_SECONDS,
+    # so every page, Setup included, stays usable (e.g. to switch to DuckDB). A run still asks, without the short wait.
     asked = []
 
     def unreachable(sql, timeout=None):
@@ -829,8 +829,8 @@ def test_bigquery_not_answering_is_remembered_so_clicks_dont_wait_on_it_again(mo
     assert last_run.inputs_fingerprint() is None  # A second click: not asked again.
     assert asked == [last_run.DATA_CHECK_TIMEOUT_SECONDS]  # And asked with the short wait.
 
-    assert last_run.inputs_fingerprint(fresh=True) is None  # A run asks again.
-    assert len(asked) == 2
+    assert last_run.inputs_fingerprint(fresh=True) is None  # A run asks again,
+    assert asked[1] is None  # waiting as long as its queries would, so a slow answer never throws away a paid audit.
 
     monkeypatch.setattr(last_run, "DATA_CHECK_SECONDS", 0)
     last_run.inputs_fingerprint()  # Past DATA_CHECK_SECONDS, a click asks again too.
@@ -867,6 +867,38 @@ def test_an_audit_waits_out_a_moment_another_tab_holds_the_lock_to_check_it():
     with last_run.inputs_lock(wait=last_run.INPUTS_WAIT_SECONDS) as held:
         assert held is True
     checker.join(5)
+
+
+def test_two_tabs_checking_at_the_same_instant_never_see_a_running_audit():
+    # Requirement: Setup says an audit is running (and disables saving) only when one is, never because another tab
+    # was checking the lock at the same instant.
+    import threading
+
+    inside, release = threading.Event(), threading.Event()
+
+    def check():
+        with last_run.inputs_lock():
+            inside.set()
+            release.wait(5)
+
+    checker = threading.Thread(target=check)
+    checker.start()
+    assert inside.wait(5)
+    threading.Timer(0.2, release.set).start()
+
+    assert not last_run.audit_running()
+    checker.join(5)
+
+
+def test_a_page_load_with_no_run_to_check_or_load_never_asks_about_the_data(monkeypatch):
+    # Requirement: with no current run and none saved (e.g. first use), no page waits on reading the data, such as a
+    # BigQuery that can't be reached.
+    def never(fresh=False):
+        raise AssertionError("the inputs were read with no run to check or load")
+
+    monkeypatch.setattr(last_run, "inputs_fingerprint", never)
+
+    assert not new_session().exception
 
 
 def test_an_audit_still_waits_no_longer_than_a_moment(monkeypatch):

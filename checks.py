@@ -65,11 +65,14 @@ def no_data_message(start_date: str, end_date: str, covered: tuple[str, str] | N
 
 
 def check_has_data(daily: pd.DataFrame, start_date: str, end_date: str) -> None:
-    """Stop the audit if no events fall between the dates, since every check would report false problems."""
+    """Stop a BigQuery audit if no events fall between the dates, since every check would report false problems.
+
+    It runs once the export is known to have daily tables in the dates (see run_checks.ga4_schema), so they are empty.
+    """
     if daily.empty:
         raise ValueError(
-            f"No records between {format_date(start_date)} and {format_date(end_date)}. "
-            "Check that the dates in Setup cover the data you are auditing."
+            f"No records between {format_date(start_date)} and {format_date(end_date)}. The export has daily tables "
+            "for these dates, but they hold no events: check the GA4 export."
         )
 
 

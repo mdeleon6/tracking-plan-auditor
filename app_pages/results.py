@@ -102,7 +102,15 @@ if st.button("Run audit", type="primary", icon=":material/play_arrow:"):
         audit_with_inputs_locked()
 
 if "results" not in st.session_state:
-    if last_run.has_saved_runs():
+    if last_run.has_saved_runs() and last_run.inputs_fingerprint() is None:
+        # Reused from the page load's check, so this asks BigQuery nothing more.
+        st.warning(
+            "The settings, tracking plan files or data can't be read right now (e.g. BigQuery isn't answering), so the "
+            "saved runs can't be matched to them and none is shown. Reload in a minute, or run the audit to see what's "
+            "wrong.",
+            icon=":material/warning:",
+        )
+    elif last_run.has_saved_runs():
         st.info(
             "No saved run was made with the current settings, tracking plan files and data, so none is shown. Run the "
             "audit to see results."

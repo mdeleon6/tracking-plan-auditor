@@ -93,6 +93,16 @@ def test_plan_folder_follows_the_settings_file(tmp_path, monkeypatch):
     assert plan.plan_dir().parts[-2:] == ("samples", "shop_plan")
 
 
+def test_a_set_plan_folder_is_used_for_every_source(tmp_path, monkeypatch):
+    # Requirement: python ai_tickets.py --saved sets plan.PLAN_DIR to the folder the saved run was checked against, and
+    # every plan read then uses it, whichever source is asked for, not the folders in settings.toml.
+    monkeypatch.setattr(plan, "PLAN_DIR", tmp_path)
+
+    assert plan.plan_dir() == tmp_path
+    assert plan.plan_dir("bigquery") == tmp_path
+    assert plan.plan_dir("duckdb") == tmp_path
+
+
 def test_changed_thresholds_save_and_read_back_rounded():
     values = settings.DEFAULTS | {
         "billing_project": "p",

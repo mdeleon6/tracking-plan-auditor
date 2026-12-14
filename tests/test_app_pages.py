@@ -791,8 +791,8 @@ def test_a_run_that_cant_be_fingerprinted_is_shown_but_not_saved(monkeypatch):
 
     assert not page.exception
     assert page.warning[0].value == (
-        "This run isn't kept: the settings or tracking plan files couldn't be read when it started. Its results are "
-        "shown below until your next click. Run the audit again."
+        "This run isn't kept: the settings, tracking plan files or data couldn't be read when it started. Its results "
+        "are shown below until your next click. Run the audit again."
     )
     assert "Required fields below 99%" in [heading.value for heading in page.subheader]
     assert not list(last_run.RUNS.glob("*.pkl"))
@@ -1205,6 +1205,21 @@ def test_results_says_no_saved_run_matches_when_others_are_saved():
         "No saved run was made with the current settings, tracking plan files and data, so none is shown. Run the "
         "audit to see results."
     )
+
+
+def test_results_says_the_inputs_cant_be_read_rather_than_that_no_saved_run_matches(monkeypatch):
+    # Requirement: when the settings, plan files or data can't be read for now (e.g. BigQuery isn't answering), Results
+    # says so, not that no saved run matches, which would send the user to rerun a paid audit for nothing.
+    import last_run
+
+    saved_run_file(b"a run that may match once the inputs can be read")
+    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda fresh=False: None)
+
+    page = AppTest.from_file(str(ROOT / "app_pages" / "results.py"), default_timeout=60).run()
+
+    assert not page.exception
+    assert page.warning[0].value.startswith("The settings, tracking plan files or data can't be read right now")
+    assert not page.info
 
 
 def test_results_asks_for_a_run_when_none_is_saved():

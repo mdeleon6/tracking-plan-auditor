@@ -47,7 +47,8 @@ INPUTS_WAIT_SECONDS = 1
 # How long the GA4 export tables' last change, or BigQuery not answering, is reused before BigQuery is asked again, so
 # a click doesn't wait on BigQuery. A run's own fingerprints, taken as it starts and ends, always ask.
 DATA_CHECK_SECONDS = 60
-# How long the check waits for BigQuery: a page load makes it, so a BigQuery it can't reach must not hang the page.
+# How long a page load's check waits for BigQuery, so a BigQuery it can't reach never hangs the page. A run's own
+# checks wait as long as its queries do.
 DATA_CHECK_TIMEOUT_SECONDS = 10
 # The GA4 export tables' last change, by billing project, table and dates: (when it was asked, the answer, or why
 # BigQuery couldn't give one).
@@ -94,8 +95,9 @@ def bigquery_data_version(saved: dict, fresh: bool) -> str:
     metadata only, so no data is scanned.
 
     A re-export or backfill of a day in the dates changes it. The answer is reused for DATA_CHECK_SECONDS unless fresh,
-    and so is a failure, so while BigQuery can't be reached each click doesn't wait on it again. Raises ValueError when
-    BigQuery can't be asked (the run would fail too), after at most about DATA_CHECK_TIMEOUT_SECONDS for each step.
+    and so is a failure, so while BigQuery can't be reached each click doesn't wait on it again. A page load gives
+    BigQuery at most about DATA_CHECK_TIMEOUT_SECONDS for each step; a run's own checks (fresh) wait as long as its
+    queries would, so a slow answer never throws away a paid audit. Raises ValueError when BigQuery can't be asked.
     """
     key = (saved["billing_project"], saved["table"], saved["start_date"], saved["end_date"])
     asked = DATA_VERSIONS.get(key)
@@ -105,7 +107,7 @@ def bigquery_data_version(saved: dict, fresh: bool) -> str:
         return asked[1]
     sql = ga4_tables_version_sql(saved["table"], saved["start_date"], saved["end_date"])
     try:
-        version = run_query(sql, timeout=DATA_CHECK_TIMEOUT_SECONDS).to_csv(index=False)
+        version = run_query(sql, timeout=None if fresh else DATA_CHECK_TIMEOUT_SECONDS).to_csv(index=False)
     except ValueError as error:
         DATA_VERSIONS[key] = (time.monotonic(), error)
         raise
@@ -312,8 +314,12 @@ def inputs_lock(wait: float = 0) -> Iterator[bool]:
 
 
 def audit_running() -> bool:
-    """Whether an audit is running (or Setup is saving) in this or another tab, so Setup can say why it can't save."""
-    with inputs_lock() as held:
+    """Whether an audit is running (or Setup is saving) in this or another tab, so Setup can say why it can't save.
+
+    It waits a moment (INPUTS_WAIT_SECONDS) like an audit or a save, so another tab only checking too, at the same
+    instant, is never taken for a running audit.
+    """
+    with inputs_lock(wait=INPUTS_WAIT_SECONDS) as held:
         return not held
 
 
@@ -399,7 +405,7 @@ def remember(results: dict, inputs: str | None) -> None:
         run_id=uuid.uuid4().hex,
     )
     if inputs is None:
-        raise RunNotKeptError("the settings or tracking plan files couldn't be read when it started")
+        raise RunNotKeptError("the settings, tracking plan files or data couldn't be read when it started")
     if inputs_fingerprint(fresh=True) != inputs:
         st.session_state["inputs"] = None
         raise RunNotKeptError(
@@ -435,6 +441,8 @@ def restore() -> None:
     """
     if DEMO:
         return
+    if "results" not in st.session_state and not has_saved_runs():
+        return  # Nothing to check or load, so the data isn't asked about (for BigQuery, a query a page would wait on).
     inputs = inputs_fingerprint()
     if "results" in st.session_state:
         if inputs is not None and st.session_state.get("inputs") == inputs:

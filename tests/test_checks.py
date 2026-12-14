@@ -39,10 +39,16 @@ from describe import (
 
 
 def test_stops_with_a_clear_message_when_no_data_is_in_the_date_range():
+    # Requirement: on BigQuery, daily tables in the dates that hold no events are named as the cause, as the export's
+    # tables were already found for those dates.
     daily = pd.DataFrame(columns=["event_date", "event_name", "event_count"])
 
-    with pytest.raises(ValueError, match="No records between"):
+    with pytest.raises(ValueError) as caught:
         check_has_data(daily, "20201101", "20210131")
+    assert str(caught.value) == (
+        "No records between Nov 1, 2020 and Jan 31, 2021. The export has daily tables for these dates, but they hold "
+        "no events: check the GA4 export."
+    )
 
 
 def test_field_gaps_skip_events_that_never_arrived():
