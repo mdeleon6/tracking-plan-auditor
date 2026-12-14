@@ -740,7 +740,7 @@ def table_metadata(versions: list[str]):
     answers = iter(versions)
     sent = []
 
-    def run_query(sql):
+    def run_query(sql, timeout=None):
         sent.append(sql)
         return pd.DataFrame({"table_id": ["events_20201101"], "last_modified_time": [next(answers)], "row_count": [10]})
 
@@ -806,7 +806,7 @@ def test_the_export_check_is_reused_between_clicks_but_a_run_always_asks(monkeyp
 
 def test_when_bigquery_cant_be_asked_the_run_cant_be_checked(monkeypatch, real_export_check):
     # Requirement: inputs that can't be read give no fingerprint (the run would fail too), so no run is shown as current.
-    def unreachable(sql):
+    def unreachable(sql, timeout=None):
         raise ValueError("BigQuery could not run the query: network down.")
 
     monkeypatch.setattr(last_run, "run_query", unreachable)
@@ -814,9 +814,32 @@ def test_when_bigquery_cant_be_asked_the_run_cant_be_checked(monkeypatch, real_e
     assert last_run.inputs_fingerprint(fresh=True) is None
 
 
+def test_bigquery_not_answering_is_remembered_so_clicks_dont_wait_on_it_again(monkeypatch, real_export_check):
+    # Requirement: while BigQuery can't be reached, a page waits on it at most once per DATA_CHECK_SECONDS, so every
+    # page, Setup included, stays usable (e.g. to switch to DuckDB). A run still asks, as it would query BigQuery too.
+    asked = []
+
+    def unreachable(sql, timeout=None):
+        asked.append(timeout)
+        raise ValueError("BigQuery could not be reached: no answer in time. Check your connection, then try again.")
+
+    monkeypatch.setattr(last_run, "run_query", unreachable)
+
+    assert last_run.inputs_fingerprint() is None
+    assert last_run.inputs_fingerprint() is None  # A second click: not asked again.
+    assert asked == [last_run.DATA_CHECK_TIMEOUT_SECONDS]  # And asked with the short wait.
+
+    assert last_run.inputs_fingerprint(fresh=True) is None  # A run asks again.
+    assert len(asked) == 2
+
+    monkeypatch.setattr(last_run, "DATA_CHECK_SECONDS", 0)
+    last_run.inputs_fingerprint()  # Past DATA_CHECK_SECONDS, a click asks again too.
+    assert len(asked) == 3
+
+
 def test_the_demo_never_asks_bigquery(monkeypatch, real_export_check):
     # Requirement: the demo reads a saved run, so it never queries BigQuery.
-    def never(sql):
+    def never(sql, timeout=None):
         raise AssertionError("BigQuery was asked")
 
     monkeypatch.setattr(last_run, "run_query", never)
@@ -856,3 +879,18 @@ def test_an_audit_still_waits_no_longer_than_a_moment(monkeypatch):
         with last_run.inputs_lock(wait=last_run.INPUTS_WAIT_SECONDS) as held:
             assert held is False
         assert time.monotonic() - start < 2
+
+
+def test_an_app_folder_that_cant_be_written_still_lets_one_audit_run_at_a_time(tmp_path, monkeypatch):
+    # Requirement: the lock never stops an audit just because its file can't be made (e.g. a read-only app folder),
+    # as audits ran there before the lock existed; tabs of the app still take turns.
+    (tmp_path / "a file").write_text("", encoding="utf-8")
+    monkeypatch.setattr(last_run, "RUNS", tmp_path / "a file" / "last_runs")  # Can't be made: its parent is a file.
+
+    with last_run.inputs_lock() as held:
+        assert held
+        with last_run.inputs_lock() as second:
+            assert not second
+        assert last_run.audit_running()
+
+    assert not last_run.audit_running()

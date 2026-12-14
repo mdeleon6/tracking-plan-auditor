@@ -1298,3 +1298,47 @@ def test_a_settings_save_that_meets_a_tab_reading_for_a_moment_still_saves(tmp_p
     assert not page.exception
     assert not page.error
     assert 'billing_project = "another-project"' in copy.read_text(encoding="utf-8")
+
+
+def test_an_audit_still_runs_when_the_app_folder_cant_be_written(tmp_path, monkeypatch):
+    # Requirement: as before the inputs lock existed, a folder the app can't write to (e.g. a read-only copy) only stops
+    # the run being saved, which the page says; the audit still runs and shows its results.
+    import last_run
+    import run_checks
+
+    (tmp_path / "a file").write_text("", encoding="utf-8")
+    monkeypatch.setattr(last_run, "RUNS", tmp_path / "a file" / "last_runs")  # Can't be made: its parent is a file.
+    monkeypatch.setattr(run_checks, "run_all_checks", lambda: pickle.loads(SNAPSHOT.read_bytes()))
+    page = AppTest.from_file(str(ROOT / "app_pages" / "results.py"), default_timeout=60).run()
+
+    page = next(button for button in page.button if button.label == "Run audit").click().run()
+
+    assert not page.exception
+    assert not page.error
+    assert page.warning[0].value.startswith("This run couldn't be saved for next time: ")
+    assert "Required fields below 99%" in [heading.value for heading in page.subheader]
+
+
+def test_putting_back_a_plan_file_says_the_run_made_with_it_is_back(tmp_path, monkeypatch):
+    # Requirement: Setup never says to run the audit again when the run made with the plan as it now is, and its paid
+    # drafts, are already back, as after saving settings changed and back.
+    page, folder = plan_folder_copy(tmp_path, monkeypatch)
+    assert (
+        not AppTest.from_function(keep_a_run_with_a_draft, args=(pickle.loads(SNAPSHOT.read_bytes()),)).run().exception
+    )
+    original = (folder / "calendar.csv").read_bytes()
+    changed = original.rstrip(b"\r\n") + b"\n20201010,A made-up holiday,\n"
+
+    page.file_uploader(key="upload_bigquery_calendar.csv_0").set_value(("calendar.csv", changed, "text/csv"))
+    page = page.run().button(key="use_bigquery_calendar.csv_0").click().run()
+
+    assert not page.exception
+    assert page.success[0].value == "calendar.csv replaced. Run the audit again on the Results page."
+    assert "results" not in page.session_state
+
+    page.file_uploader(key="upload_bigquery_calendar.csv_1").set_value(("calendar.csv", original, "text/csv"))
+    page = page.run().button(key="use_bigquery_calendar.csv_1").click().run()
+
+    assert not page.exception
+    assert page.success[0].value == "calendar.csv replaced. The last run made with this plan is back, with its drafts."
+    assert page.session_state["drafts"] == {"events_1": "A paid draft"}

@@ -84,21 +84,15 @@ def run_audit() -> None:
 def audit_with_inputs_locked() -> None:
     """Run the audit holding the inputs lock for the whole run, so Setup can't change the settings or plan files it
     reads; or say why it can't start."""
-    try:
-        with last_run.inputs_lock(wait=last_run.INPUTS_WAIT_SECONDS) as held:
-            if held:
-                run_audit()
-            else:
-                st.warning(
-                    "An audit is already running, or settings are being saved, in another tab. Run the audit once it "
-                    "finishes.",
-                    icon=":material/warning:",
-                )
-    except OSError as error:
-        # Opening last_runs/.inputs.lock failed, e.g. the folder can't be written.
-        st.error(
-            f"The lock that keeps settings unchanged during a run couldn't be used: {error}.", icon=":material/error:"
-        )
+    with last_run.inputs_lock(wait=last_run.INPUTS_WAIT_SECONDS) as held:
+        if held:
+            run_audit()
+        else:
+            st.warning(
+                "An audit is already running, or settings are being saved, in another tab. Run the audit once it "
+                "finishes.",
+                icon=":material/warning:",
+            )
 
 
 if st.button("Run audit", type="primary", icon=":material/play_arrow:"):

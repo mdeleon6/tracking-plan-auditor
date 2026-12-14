@@ -44,11 +44,14 @@ TABS_LOCK = threading.Lock()
 INPUTS_LOCK = threading.Lock()
 # How long an audit or a save waits for that lock: far longer than a check of it takes, far shorter than an audit.
 INPUTS_WAIT_SECONDS = 1
-# How long the GA4 export tables' last change is reused before BigQuery is asked again, so a click doesn't wait on
-# BigQuery. A run's own fingerprints, taken as it starts and ends, always ask.
+# How long the GA4 export tables' last change, or BigQuery not answering, is reused before BigQuery is asked again, so
+# a click doesn't wait on BigQuery. A run's own fingerprints, taken as it starts and ends, always ask.
 DATA_CHECK_SECONDS = 60
-# The GA4 export tables' last change, by billing project, table and dates: (when it was asked, the answer).
-DATA_VERSIONS: dict[tuple[str, ...], tuple[float, str]] = {}
+# How long the check waits for BigQuery: a page load makes it, so a BigQuery it can't reach must not hang the page.
+DATA_CHECK_TIMEOUT_SECONDS = 10
+# The GA4 export tables' last change, by billing project, table and dates: (when it was asked, the answer, or why
+# BigQuery couldn't give one).
+DATA_VERSIONS: dict[tuple[str, ...], tuple[float, str | ValueError]] = {}
 
 if os.name == "nt":
     import msvcrt
@@ -90,15 +93,22 @@ def bigquery_data_version(saved: dict, fresh: bool) -> str:
     """Return when each of the GA4 export's daily tables in the dates last changed, and its row count, from table
     metadata only, so no data is scanned.
 
-    A re-export or backfill of a day in the dates changes it. The answer is reused for DATA_CHECK_SECONDS unless fresh.
-    Raises ValueError when BigQuery can't be asked (the run would fail too).
+    A re-export or backfill of a day in the dates changes it. The answer is reused for DATA_CHECK_SECONDS unless fresh,
+    and so is a failure, so while BigQuery can't be reached each click doesn't wait on it again. Raises ValueError when
+    BigQuery can't be asked (the run would fail too), after at most about DATA_CHECK_TIMEOUT_SECONDS for each step.
     """
     key = (saved["billing_project"], saved["table"], saved["start_date"], saved["end_date"])
     asked = DATA_VERSIONS.get(key)
     if not fresh and asked and time.monotonic() - asked[0] < DATA_CHECK_SECONDS:
+        if isinstance(asked[1], ValueError):
+            raise ValueError(str(asked[1]))
         return asked[1]
-    tables = run_query(ga4_tables_version_sql(saved["table"], saved["start_date"], saved["end_date"]))
-    version = tables.to_csv(index=False)
+    sql = ga4_tables_version_sql(saved["table"], saved["start_date"], saved["end_date"])
+    try:
+        version = run_query(sql, timeout=DATA_CHECK_TIMEOUT_SECONDS).to_csv(index=False)
+    except ValueError as error:
+        DATA_VERSIONS[key] = (time.monotonic(), error)
+        raise
     DATA_VERSIONS[key] = (time.monotonic(), version)
     return version
 
@@ -260,6 +270,10 @@ def inputs_lock(wait: float = 0) -> Iterator[bool]:
     audit_running) never turns it away. Tabs of one app share INPUTS_LOCK; copies of the app share an operating system
     lock on last_runs/.inputs.lock, which the system frees when its holder exits, even in a crash, so it is never left
     held.
+
+    When last_runs/.inputs.lock can't be made (e.g. the app folder can't be written), INPUTS_LOCK alone is held, so an
+    audit still runs, as it did before the lock existed; only saving the run fails, and says so. Another copy of the app
+    changing a plan file meanwhile is still caught: a run whose inputs changed while it ran is never kept (see remember).
     """
     deadline = time.monotonic() + wait
     acquired = INPUTS_LOCK.acquire(timeout=wait) if wait > 0 else INPUTS_LOCK.acquire(blocking=False)
@@ -267,8 +281,15 @@ def inputs_lock(wait: float = 0) -> Iterator[bool]:
         yield False
         return
     try:
-        RUNS.mkdir(exist_ok=True)
-        with open(RUNS / ".inputs.lock", "a+b") as lock:
+        try:
+            RUNS.mkdir(exist_ok=True)
+            lock = open(RUNS / ".inputs.lock", "a+b")  # noqa: SIM115 - closed by the with below, once the holder is done.
+        except OSError:
+            lock = None
+        if lock is None:
+            yield True
+            return
+        with lock:
             while True:
                 try:
                     lock_file(lock)
@@ -283,18 +304,17 @@ def inputs_lock(wait: float = 0) -> Iterator[bool]:
                 yield held
             finally:
                 if held:
-                    unlock_file(lock)
+                    # Closing the file frees the lock too, so a failed unlock never leaves it held.
+                    with contextlib.suppress(OSError):
+                        unlock_file(lock)
     finally:
         INPUTS_LOCK.release()
 
 
 def audit_running() -> bool:
     """Whether an audit is running (or Setup is saving) in this or another tab, so Setup can say why it can't save."""
-    try:
-        with inputs_lock() as held:
-            return not held
-    except OSError:
-        return False  # The lock can't be checked; saving tries it again and says if it can't be held.
+    with inputs_lock() as held:
+        return not held
 
 
 def save(new_run: bool = False) -> bool:

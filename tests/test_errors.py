@@ -67,6 +67,36 @@ def test_a_bigquery_error_without_a_list_of_problems_loses_its_url_and_job_foote
     assert str(caught.value).startswith("BigQuery could not run the query: Not found: Job p:US.abc. Check")
 
 
+def test_a_quick_query_waits_only_its_timeout_and_says_when_bigquery_cant_be_reached(monkeypatch):
+    # Requirement: a query a page load makes (see last_run.bigquery_data_version) gives up after its timeout, instead of
+    # BigQuery's retries of up to 10 minutes, and says BigQuery couldn't be reached rather than raising a traceback.
+    asked = {}
+
+    class SlowJob:
+        def result(self, **limits):
+            asked["result"] = limits
+            raise TimeoutError()
+
+    class OfflineClient(FailingClient):
+        def query(self, sql, **limits):
+            asked["query"] = limits
+            return SlowJob()
+
+    monkeypatch.setattr(bq, "load_settings", lambda: DEFAULTS | {"billing_project": "my-project"})
+    monkeypatch.setattr(bq.bigquery, "Client", OfflineClient)
+
+    with pytest.raises(ValueError) as caught:
+        bq.run_query("SELECT 1", timeout=10)
+
+    assert str(caught.value) == (
+        "BigQuery could not be reached: no answer in time. Check your connection, then try again."
+    )
+    for limits in (asked["query"], asked["result"]):
+        assert limits["timeout"] == 10
+        assert limits["retry"].timeout == 10  # Retries stop within the timeout too.
+        assert limits["job_retry"] is None  # A failed query isn't run again from the start.
+
+
 def test_no_bigquery_login_is_shown_as_a_message(monkeypatch):
     def no_login(project):
         raise DefaultCredentialsError("Your default credentials were not found")

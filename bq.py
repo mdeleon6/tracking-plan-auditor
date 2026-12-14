@@ -4,9 +4,11 @@ import re
 from pathlib import Path
 
 import pandas as pd
+import requests
 from google.api_core.exceptions import GoogleAPICallError, GoogleAPIError
 from google.auth.exceptions import GoogleAuthError
 from google.cloud import bigquery
+from google.cloud.bigquery.retry import DEFAULT_RETRY
 
 from build_sql import check_billing_project
 from settings import load_settings
@@ -42,11 +44,13 @@ def core_message(error: GoogleAPIError | GoogleAuthError) -> str:
     return message.strip().rstrip(".")
 
 
-def run_query(sql: str) -> pd.DataFrame:
+def run_query(sql: str, timeout: float | None = None) -> pd.DataFrame:
     """Run a SQL query and return the results as a pandas DataFrame.
 
     BigQuery and login errors (a mistyped table, no access, an expired login) are raised as ValueError,
-    so the app shows them as a message.
+    so the app shows them as a message. A timeout is for a quick query a page load makes: BigQuery then gets that many
+    seconds for each step (sending the query, and waiting for its results), retrying only within them, instead of for
+    up to 10 minutes, so the page never hangs while BigQuery can't be reached.
     """
     billing_project = load_settings()["billing_project"]
     try:
@@ -54,12 +58,19 @@ def run_query(sql: str) -> pd.DataFrame:
     except ValueError as error:
         # The audit runs from Results or the terminal, so it names both places to fix it.
         raise ValueError(f"{error} Fix it in Setup, or as billing_project in settings.toml.") from None
+    limits = (
+        {} if timeout is None else {"retry": DEFAULT_RETRY.with_timeout(timeout), "timeout": timeout, "job_retry": None}
+    )
     try:
         client = bigquery.Client(project=billing_project)
-        return client.query(sql).result().to_dataframe(create_bqstorage_client=False)
+        return client.query(sql, **limits).result(**limits).to_dataframe(create_bqstorage_client=False)
     except (GoogleAPIError, GoogleAuthError) as error:
         raise ValueError(
             f"BigQuery could not run the query: {core_message(error)}. Check the table, billing project and your login."
+        ) from error
+    except (TimeoutError, requests.RequestException) as error:
+        raise ValueError(
+            f"BigQuery could not be reached: {str(error) or 'no answer in time'}. Check your connection, then try again."
         ) from error
 
 

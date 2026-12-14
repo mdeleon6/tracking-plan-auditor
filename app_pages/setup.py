@@ -157,7 +157,8 @@ def replaced_notice(
     unchanged: bool,
     conflict: str | None,
 ) -> tuple[str, str]:
-    """Say what replacing a plan file did, as ("success" or "warning", message), dropping the last run if it used it.
+    """Say what replacing a plan file did, as ("success" or "warning", message), dropping the last run if it used it
+    and bringing back a saved run made with the new plan, if there is one.
 
     Only the saved source's plan is one the last run used; another source's plan leaves it current.
     """
@@ -184,7 +185,12 @@ def replaced_notice(
             )
         else:
             if not problems:
-                steps.append("Run the audit again on the Results page.")
+                # A run saved with this plan comes back, e.g. after putting back the file it replaced.
+                last_run.restore()
+                if "results" in st.session_state:
+                    steps.append("The last run made with this plan is back, with its drafts.")
+                else:
+                    steps.append("Run the audit again on the Results page.")
     return ("warning" if problems else "success"), " ".join([f"{file_name} replaced.", *problems, *steps])
 
 
