@@ -54,7 +54,7 @@ DATA_CHECK_SECONDS = 60
 # How long a page load's check waits for BigQuery, so a BigQuery it can't reach never hangs the page. A run's own
 # checks wait as long as its queries do.
 DATA_CHECK_TIMEOUT_SECONDS = 10
-# The GA4 export tables' last change, by billing project, table and dates: (when it was asked, the answer, or why
+# The GA4 export tables' last change, by billing project, table and dates: (when it came back, the answer, or why
 # BigQuery couldn't give one). Shared by every tab, so it is only changed holding DATA_VERSIONS_LOCK.
 DATA_VERSIONS: dict[tuple[str, ...], tuple[float, str | ValueError]] = {}
 DATA_VERSIONS_LOCK = threading.Lock()
@@ -99,10 +99,11 @@ def bigquery_data_version(saved: dict, fresh: bool) -> str:
     """Return when each of the GA4 export's daily tables in the dates last changed, and its row count, from table
     metadata only, so no data is scanned.
 
-    A re-export or backfill of a day in the dates changes it. The answer is reused for DATA_CHECK_SECONDS unless fresh,
-    and so is a failure, so while BigQuery can't be reached each click doesn't wait on it again. A page load gives
-    BigQuery at most about DATA_CHECK_TIMEOUT_SECONDS for each step; a run's own checks (fresh) wait as long as its
-    queries would, so a slow answer never throws away a paid audit. Raises ValueError when BigQuery can't be asked.
+    A re-export or backfill of a day in the dates changes it. The answer is reused for DATA_CHECK_SECONDS after it came
+    back unless fresh (see keep_data_version), and so is a failure, so while BigQuery can't be reached each click
+    doesn't wait on it again. A page load gives BigQuery at most about DATA_CHECK_TIMEOUT_SECONDS for each step; a
+    run's own checks (fresh) wait as long as its queries would, so a slow answer never throws away a paid audit. Raises
+    ValueError when BigQuery can't be asked.
     """
     key = (saved["billing_project"], saved["table"], saved["start_date"], saved["end_date"])
     asked = DATA_VERSIONS.get(key)
@@ -122,13 +123,17 @@ def bigquery_data_version(saved: dict, fresh: bool) -> str:
 
 
 def keep_data_version(key: tuple[str, ...], asked_at: float, answer: str | ValueError) -> None:
-    """Keep an answer from BigQuery for other page loads to reuse, unless another tab asked later and kept its answer
-    already: e.g. a page load that waited out its timeout never replaces the answer a run got meanwhile. The lock isn't
-    held while BigQuery is asked, so no tab waits on another's query."""
+    """Keep what BigQuery gave, asked at asked_at, for other page loads to reuse, unless what is kept is newer news.
+
+    An answer proves BigQuery answers now, so it replaces whatever is kept, even a failure that came back while it was
+    slow to arrive. A failure replaces only what came back before it was asked: one asked earlier, e.g. a page load that
+    waited out its timeout while another tab's run got an answer, is older news. The lock isn't held while BigQuery is
+    asked, so no tab waits on another's query.
+    """
     with DATA_VERSIONS_LOCK:
         kept = DATA_VERSIONS.get(key)
-        if kept is None or kept[0] <= asked_at:
-            DATA_VERSIONS[key] = (asked_at, answer)
+        if kept is None or not isinstance(answer, ValueError) or asked_at >= kept[0]:
+            DATA_VERSIONS[key] = (time.monotonic(), answer)
 
 
 def inputs_fingerprint(fresh: bool = False) -> str | None:
@@ -592,16 +597,16 @@ def restore() -> None:
     then failed) is put away (see put_away): never lost, though it may not be saved. A session without a run then
     loads the run made with the inputs there are now: one this tab set aside, or the newest saved one, so changing
     them back (e.g. switching the source and back) brings a run and its paid drafts back. A saved run comes with the
-    drafts of any older run made with them, e.g. one drafted in another tab. An unreadable run file is deleted. A run
+    drafts of any older run made with them, e.g. one drafted in another tab. A broken run file is deleted. A run
     kept unconfirmed (see remember) is saved once its inputs are read and still match; one whose save failed, on the
     next page load that can save it; and runs set aside, once they can be.
 
     While the inputs can't be read (the run would fail too), a confirmed run can't be checked, so it isn't shown: it is
     set aside if anything of it is unsaved (else its file brings it back), and comes back once they can be read and
     still match. A run still to be confirmed stays on the page, unsaved, as remember said it would: it was just made,
-    and nothing says its inputs changed; once they are read and differ, it is dropped (see put_away). A session's run with no
-    fingerprint (its inputs couldn't be read when it ran, or changed while it ran) can't ever be checked, and isn't
-    saved, so it is dropped on the next page load. When a saved run can't be loaded for a moment (another tab is
+    and nothing says its inputs changed; once they are read and differ, it is dropped (see put_away). A session's run
+    with no fingerprint (its inputs couldn't be read when it ran, or changed while it ran) can't ever be checked, and
+    isn't saved, so it is dropped on the next page load. When a saved run can't be loaded for a moment (another tab is
     saving), LOAD_FAILED says so, so a page doesn't say none matches.
     """
     st.session_state.pop(LOAD_FAILED, None)

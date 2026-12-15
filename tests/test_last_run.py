@@ -847,6 +847,43 @@ def test_when_bigquery_cant_be_asked_the_run_cant_be_checked(monkeypatch, real_e
     assert last_run.inputs_fingerprint(fresh=True) is None
 
 
+def test_a_slow_answer_replaces_a_failure_that_came_back_while_it_was_on_its_way(monkeypatch, real_export_check):
+    # Requirement: a run's answer that arrives after another tab's page load gave up is kept, as it proves BigQuery
+    # answers now, so later clicks don't say BigQuery isn't answering when it just answered.
+    import threading
+
+    import pandas as pd
+
+    run_asked = threading.Event()
+    page_load_failed = threading.Event()
+
+    def run_query(sql, timeout=None):
+        if timeout is not None:  # A page load's check, asked while the run's is on its way, and giving up.
+            raise ValueError("BigQuery could not be reached: no answer in time.")
+        run_asked.set()
+        assert page_load_failed.wait(5)  # The run's own check, slow to answer.
+        return pd.DataFrame({"table_id": ["events_20201101"], "last_modified_time": ["t1"], "row_count": [10]})
+
+    monkeypatch.setattr(last_run, "run_query", run_query)
+    saved = {
+        "billing_project": "p",
+        "table": "project.dataset.events_*",
+        "start_date": "20201101",
+        "end_date": "20201101",
+    }
+    answers = []
+    run = threading.Thread(target=lambda: answers.append(last_run.bigquery_data_version(saved, fresh=True)))
+    run.start()
+    assert run_asked.wait(5)
+    with pytest.raises(ValueError, match="no answer in time"):
+        last_run.bigquery_data_version(saved, fresh=False)
+    page_load_failed.set()
+    run.join(5)
+
+    assert not run.is_alive()
+    assert last_run.bigquery_data_version(saved, fresh=False) == answers[0]  # A later click reuses the answer.
+
+
 def test_a_page_load_that_times_out_never_replaces_the_answer_a_run_got_meanwhile(monkeypatch, real_export_check):
     # Requirement: when one tab's page-load check times out after another tab's run got an answer, the answer is kept,
     # so later clicks don't say BigQuery isn't answering when it just answered.
