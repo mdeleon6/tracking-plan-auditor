@@ -425,7 +425,7 @@ def describe_repeated_item_counts(
             f"No record carries more than {row['max_items']}. Used in, according to the tracking plan: {uses.get(event, 'not listed')}."
         )
     not_flagged = sorted(checked - set(repeated["event_name"]))
-    lines.append(f"Checked and not flagged: {', '.join(not_flagged)}.")
+    lines.append(f"Checked and not flagged: {', '.join(not_flagged) or 'none'}.")
     return ["\n".join(lines)]
 
 

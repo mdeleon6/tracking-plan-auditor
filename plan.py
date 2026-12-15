@@ -336,14 +336,18 @@ def check_dependencies(dependencies: pd.DataFrame) -> None:
 
 
 def check_calendar(calendar: pd.DataFrame) -> None:
-    """Check the holiday calendar's columns, that every row has a date and a name, and that dates are written
-    YYYYMMDD, the form they are matched in."""
+    """Check the holiday calendar's columns, that every row has a date and a name, and that dates are real days
+    written YYYYMMDD, the form they are matched in. A date that isn't a day (e.g. 20202512, day and month swapped)
+    would match no day, so its holiday would be left out of the tickets without a word."""
     check_columns(calendar, "calendar.csv")
     check_names(calendar, ["date", "name"], "calendar.csv")
     dates = calendar["date"].dropna().astype(str)
-    odd = sorted(set(dates[~dates.str.fullmatch(r"\d{8}")]))
+    days = pd.to_datetime(dates, format="%Y%m%d", errors="coerce")
+    odd = sorted(set(dates[~dates.str.fullmatch(r"[0-9]{8}") | days.isna()]))
     if odd:
-        raise ValueError(f"calendar.csv: the date column has {', '.join(odd)}. Write dates as YYYYMMDD, e.g. 20201225.")
+        raise ValueError(
+            f"calendar.csv: the date column has {', '.join(odd)}. Write each date as a real day, YYYYMMDD, e.g. 20201225."
+        )
 
 
 def check_field_events(plan: pd.DataFrame, events: pd.DataFrame) -> None:

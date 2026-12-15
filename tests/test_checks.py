@@ -649,6 +649,24 @@ def test_flags_most_events_sharing_one_item_count_above_one():
     assert list(repeated["max_items"]) == [12]
 
 
+def test_repeated_item_counts_say_none_when_every_event_checked_is_flagged():
+    # Requirement: the line of events checked and not flagged never ends with nothing listed.
+    repeated = pd.DataFrame(
+        {
+            "event_name": ["add_to_cart"],
+            "items_in_event": [12],
+            "events": [90],
+            "total": [100],
+            "share": [0.9],
+            "max_items": [12],
+        }
+    )
+
+    problem = describe_repeated_item_counts(repeated, {}, {"add_to_cart"}, "Nov 1, 2020 to Jan 31, 2021")[0]
+
+    assert "Checked and not flagged: none." in problem
+
+
 def test_describes_repeated_item_counts():
     repeated = pd.DataFrame(
         {

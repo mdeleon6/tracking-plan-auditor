@@ -93,12 +93,6 @@ def daily_event_counts() -> pd.DataFrame:
     return query("daily_event_counts.sql")
 
 
-def run_event_check(events: pd.DataFrame) -> dict[str, set[str]]:
-    """Compare the tracking plan's active events with the events in BigQuery."""
-    observed_events = set(query("event_counts.sql")["event_name"].tolist())
-    return audit_events(events, observed_events)
-
-
 def items_coverage(plan: pd.DataFrame, measured_per: str) -> pd.DataFrame:
     """Measure the plan's required items fields, either per product or per event."""
     rows = plan[
@@ -228,7 +222,8 @@ def audit(settings: dict) -> dict:
     counts = daily_coverage(rows)
     pairs = list(zip(rows["event_name"], rows["field_name"], strict=True))
     return {
-        "events": run_event_check(events),
+        # The events that arrived come from the daily counts already read, so no other query is paid for.
+        "events": audit_events(events, observed),
         "field_gaps": run_field_check(plan, observed, settings),
         "co_missing": find_linked_gaps(run_co_missing_check(rows), alpha=settings["alpha"]),
         "coverage_drops": find_coverage_drops(

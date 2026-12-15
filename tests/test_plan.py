@@ -284,6 +284,56 @@ def test_a_column_the_export_lacks_stops_the_audit_after_only_the_schema_query(p
     assert len(queries) == 1
 
 
+def test_the_events_check_uses_the_daily_counts_and_pays_for_no_query_of_its_own(plan_folder, monkeypatch):
+    # Requirement: which events arrived is read from the daily counts the audit already has, so a GA4 audit never
+    # pays for a second scan to find the same events.
+    (plan_folder / "events.csv").write_text(
+        EVENTS + "purchase,ecommerce,Order,active,high,revenue\nrefund,x,y,active,,\n"
+    )
+    (plan_folder / "event_fields.csv").write_text(
+        FIELDS + "purchase,purchase_revenue,ecommerce,number,yes,metric,active,event,revenue\n"
+    )
+
+    def bigquery(sql):
+        if "INFORMATION_SCHEMA" in sql:
+            return pd.DataFrame(
+                {"field_path": ["ecommerce.purchase_revenue"], "data_type": ["FLOAT64"], "in_range": [True]}
+            )
+        if "ORDER BY event_count DESC" in sql:
+            raise AssertionError("a second query was paid for to find the events that arrived")
+        if "COUNT(*) AS event_count" in sql:
+            return pd.DataFrame(
+                {
+                    "event_date": ["20201101", "20201102"],
+                    "event_name": ["purchase", "debug_click"],
+                    "event_count": [2, 1],
+                }
+            )
+        if "items_in_event" in sql:
+            return pd.DataFrame(columns=["event_name", "items_in_event", "events"])
+        if "param_keys" in sql:
+            return pd.DataFrame(columns=["event_name", "field_name", "coverage_rate"])
+        if "AS present" in sql:
+            return pd.DataFrame(columns=["event_date", "event_name", "field_name", "present", "total"])
+        if "coverage_rate" in sql:
+            return pd.DataFrame(
+                {
+                    "event_name": ["purchase"],
+                    "field_name": ["purchase_revenue"],
+                    "location": ["ecommerce"],
+                    "coverage_rate": [1.0],
+                }
+            )
+        raise AssertionError(f"unexpected query: {sql}")
+
+    monkeypatch.setattr(run_checks, "run_query", bigquery)
+    monkeypatch.setattr(run_checks, "load_settings", lambda: GA4_SETTINGS)
+
+    events = run_checks.run_all_checks()["events"]
+
+    assert events == {"missing_in_data": {"refund"}, "not_in_plan": {"debug_click"}, "deprecated_still_firing": set()}
+
+
 def test_settings_saved_during_a_run_dont_change_it(tmp_path, monkeypatch):
     import bq
     import settings
@@ -424,10 +474,17 @@ def test_a_calendar_missing_a_column_stops_with_a_clear_message(plan_folder):
         plan.load_holidays()
 
 
-def test_a_calendar_date_not_written_yyyymmdd_stops_with_a_clear_message(plan_folder):
-    (plan_folder / "calendar.csv").write_text("date,name,observed\n2020-12-25,Christmas Day,\n")
+@pytest.mark.parametrize(
+    "written",
+    ["2020-12-25", "20202512", "20210229"],
+    ids=["not YYYYMMDD", "day and month swapped", "no such day"],
+)
+def test_a_calendar_date_that_isnt_a_real_day_written_yyyymmdd_stops_with_a_clear_message(plan_folder, written):
+    # Requirement: a date that isn't a real day written YYYYMMDD would match no day, so its holiday would be left out
+    # of the tickets without a word; it stops with a message naming it instead.
+    (plan_folder / "calendar.csv").write_text(f"date,name,observed\n{written},Christmas Day,\n")
 
-    with pytest.raises(ValueError, match="date column has 2020-12-25"):
+    with pytest.raises(ValueError, match=f"date column has {written}. Write each date as a real day, YYYYMMDD"):
         plan.load_holidays()
 
 
