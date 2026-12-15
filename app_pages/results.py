@@ -49,7 +49,10 @@ def keep(results: dict, inputs: str) -> str | None:
             "match."
         )
     except OSError as error:
-        return f"This run couldn't be saved for next time: {error}. It stays on this page, and is saved on your next click that can save it."
+        return (
+            f"This run couldn't be saved for next time: {error}. It stays on this page, and each click tries to save it "
+            "again."
+        )
     return None
 
 

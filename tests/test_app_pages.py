@@ -806,11 +806,19 @@ def test_an_audit_whose_inputs_cant_be_checked_doesnt_run_and_says_why(monkeypat
 @pytest.mark.parametrize(
     ("save", "warning"),
     [
-        ("raises", "This draft wasn't kept for next time: another tab is still saving. Download it below"),
+        (
+            "raises",
+            (
+                "This draft couldn't be saved for next time: another tab is still saving. It stays on this page, and "
+                "each click tries to save it again. To be sure of keeping it, download it below."
+            ),
+        ),
         ("unsaved run", "This draft wasn't kept for next time, as this run isn't saved. Download it below"),
     ],
 )
 def test_a_draft_that_isnt_kept_says_so_and_points_to_its_download(monkeypatch, save, warning):
+    # Requirement: a draft not saved says why and points to its download. One whose save failed says each click tries
+    # again (see last_run.restore), so nobody pays to draft it again.
     import ai_tickets
     import last_run
 
@@ -1511,7 +1519,10 @@ def test_what_keeping_a_run_said_shows_on_the_page_after_a_click_stopped_it(monk
     page = page.run()
 
     assert not page.exception
-    assert page.warning[0].value.startswith("This run couldn't be saved for next time: another tab is saving.")
+    assert page.warning[0].value == (
+        "This run couldn't be saved for next time: another tab is saving. It stays on this page, and each click tries "
+        "to save it again."
+    )
 
 
 @NO_RUN_PAGES

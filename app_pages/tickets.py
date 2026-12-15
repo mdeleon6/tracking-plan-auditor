@@ -86,8 +86,8 @@ for number, problem in enumerate(problems[check], start=1):
                         kept = last_run.save()
                     except OSError as error:
                         st.warning(
-                            f"This draft wasn't kept for next time: {error}. Download it below to keep it, "
-                            "or draft it again later.",
+                            f"This draft couldn't be saved for next time: {error}. It stays on this page, and each "
+                            "click tries to save it again. To be sure of keeping it, download it below.",
                             icon=":material/warning:",
                         )
                     else:

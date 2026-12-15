@@ -1410,3 +1410,46 @@ def test_a_saved_run_whose_file_was_deleted_to_keep_the_limit_is_saved_again_as_
     assert "results" not in tab.session_state
     back = new_session()
     assert (back.session_state["run_id"], back.session_state["drafts"]) == (run_id, {"events_1": "A drafted ticket"})
+
+
+def draft_then_load_pages(key: str) -> None:
+    """Run in a session: write a draft and save it, as Draft ticket does, noting what failed; on later loads, restore."""
+    import streamlit as st
+
+    import last_run
+
+    if "said" in st.session_state:
+        last_run.restore()
+        return
+    last_run.add_draft(key, "A paid draft")
+    try:
+        last_run.save()
+        st.session_state["said"] = None
+    except OSError as error:
+        st.session_state["said"] = str(error)
+
+
+def test_a_draft_whose_save_failed_is_saved_on_the_next_page_load_that_can(plan_copy, monkeypatch):
+    # Requirement: as the Tickets page says, a draft that couldn't be saved stays on the page and each click tries to
+    # save it again, so nobody pays to draft it again.
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    AppTest.from_function(keep_a_run, args=(results, "run")).run()
+    page = new_session()  # Showing the saved run.
+    real_save = last_run.save
+
+    def busy(new_run=False, run=None):
+        raise OSError("another tab is still saving")
+
+    monkeypatch.setattr(last_run, "save", busy)
+    script = AppTest.from_function(draft_then_load_pages, args=("events_1",))
+    for name in page.session_state:
+        script.session_state[name] = page.session_state[name]
+    script = script.run()
+    assert script.session_state["said"] == "another tab is still saving"
+    assert saved_runs()[0]["drafts"] == {}
+
+    monkeypatch.setattr(last_run, "save", real_save)
+    script = script.run()  # The next click.
+
+    assert not script.exception
+    assert saved_runs()[0]["drafts"] == {"events_1": "A paid draft"}
