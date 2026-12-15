@@ -327,6 +327,7 @@ def test_setup_moves_the_other_sources_late_dates_back_to_the_latest_day_and_say
         "day on or before it. Pick an earlier start date."
     )
 
+    text_box(page, "DuckDB database file").input(str(make_database(tmp_path)))
     page = save_settings(page)
 
     assert not page.error
