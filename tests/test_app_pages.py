@@ -388,6 +388,20 @@ def test_results_page_shows_typical_counts_without_a_trailing_decimal():
     assert json.loads(low_days.proto.columns)["typical"]["type_config"]["format"] == "localized"
 
 
+def test_lasting_drops_say_the_days_compared_are_days_with_data():
+    # The check compares each day with the previous days that have data, and the next day with data, so a page
+    # that said "previous 7 days" or "next day" would misstate it whenever an event skips a day.
+    import json
+
+    page = render_results(pickle.loads(SNAPSHOT.read_bytes()))
+
+    assert "Days far below the previous 7 days with data" in [heading.value for heading in page.subheader]
+    shifts = next(table for table in page.dataframe if "after" in table.value.columns)
+    labels = {column: config.get("label") for column, config in json.loads(shifts.proto.columns).items()}
+    assert labels["before"] == "Previous 7 days with data"
+    assert labels["after"] == "Next day with data"
+
+
 def test_results_page_says_so_when_a_check_found_nothing():
     results = pickle.loads(SNAPSHOT.read_bytes())
     for key in (

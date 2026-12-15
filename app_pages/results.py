@@ -247,11 +247,11 @@ with coverage:
         },
     )
     window = plural(settings["shift_window_days"], "day")
-    st.subheader(f"Days far below the previous {window}")
+    st.subheader(f"Days far below the previous {window} with data")
     show_table(
         with_dates(results["coverage_shifts"]),
-        f"No day fell far below a field's coverage in the previous {window}.",
-        alt=f"Days far below the previous {window}",
+        f"No day fell far below a field's coverage in the previous {window} with data.",
+        alt=f"Days far below the previous {window} with data",
         column_order=["event_date", "event_name", "field_name", "present", "total", "before", "coverage", "after"],
         column_config={
             "event_date": st.column_config.DateColumn("Date", format="MMM D, YYYY"),
@@ -259,9 +259,9 @@ with coverage:
             "field_name": "Field",
             "present": count("Sent"),
             "total": count("Events"),
-            "before": st.column_config.NumberColumn(f"Previous {window}", **percent),
+            "before": st.column_config.NumberColumn(f"Previous {window} with data", **percent),
             "coverage": st.column_config.NumberColumn("Coverage", **percent),
-            "after": st.column_config.NumberColumn("Next day", **percent),
+            "after": st.column_config.NumberColumn("Next day with data", **percent),
         },
     )
 with volume:

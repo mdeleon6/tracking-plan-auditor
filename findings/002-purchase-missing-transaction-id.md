@@ -13,7 +13,7 @@
 - Jan 26–31: 232 of 282 missing (82.3%). On Jan 31, 0 of 19 purchases had an ID.
 - Dec 30, 2020: 15 of 37 missing (22 of 37 had an ID). This day is part of the Nov 18–Jan 25 count. It was found by the automated coverage-by-day check, not the manual audit.
 - `ecommerce.transaction_id` is empty through Nov 10, partly filled Nov 11–12, then matches `event_params`.
-- Nov 1–12, 2020: `transaction_id` in `event_params` arrived as a number instead of text on 456 of 537 purchases that had one. Both types arrived on Nov 11 (35 of 63 as a number) and Nov 12 (1 of 54), and only text from Nov 13. These are the same days `ecommerce.transaction_id` went from empty to filled, which may point to one tracking change (not confirmed). Found by the automated data type check, not the manual audit.
+- Nov 1–12, 2020: `transaction_id` in `event_params` arrived as a number instead of text in 456 of 537 values. Both types arrived on Nov 11 (35 of 63 as a number) and Nov 12 (1 of 54), and only text from Nov 13. These are the same days `ecommerce.transaction_id` went from empty to filled, which may point to one tracking change (not confirmed). Found by the automated data type check, not the manual audit.
 - The same 450 purchases are missing `transaction_id`, `value`, `tax`, `payment_type` and `purchase_revenue`, and all 450 also lack `shipping_tier` (see finding 003). Confirmed by the automated co-missing check, which counts purchases missing each pair of fields.
 - Queries: [`queries/manual/06_purchase_transaction_ids.sql`](../queries/manual/06_purchase_transaction_ids.sql), [`build_sql.py`](../build_sql.py) (automated checks: writes the co-missing, daily coverage and data type SQL from the tracking plan)
 

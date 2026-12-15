@@ -76,7 +76,7 @@ min_coverage = {min_coverage}
 # A day's coverage must fall at least this far below normal to be flagged (0.1 = 10 points).
 max_drop = {max_drop}
 
-# Days of history each day is compared with when looking for lasting drops.
+# Days with data before each day that it is compared with when looking for lasting drops.
 shift_window_days = {shift_window_days}
 
 # Chance level for the statistical tests: lower means fewer flags, so only stronger evidence is flagged.

@@ -333,10 +333,10 @@ with st.form("settings"):
             help="How far a day's coverage must fall below normal to be flagged. 0.10 = 10 percentage points.",
         )
         shift_window_days = st.number_input(
-            "Days of history for lasting drops",
+            "Days with data to compare for lasting drops",
             min_value=1,
             value=int(settings["shift_window_days"]),
-            help="Each day is compared with this many previous days combined.",
+            help="Each day is compared with this many previous days with data combined.",
         )
         alpha = st.number_input(
             "Chance level (alpha)",

@@ -430,3 +430,23 @@ def test_drafts_left_aside_by_a_stopped_run_are_put_back_first(tmp_path, monkeyp
     with pytest.raises(OSError):
         ai_tickets.replace_drafts(new)
     assert drafts_in(drafts) == {"draft_1.md": "old"}
+
+
+def test_every_sample_draft_answers_a_problem_of_the_saved_run_and_passes_the_checks(monkeypatch):
+    # The README says every sample draft passes, and the live demo shows each one under its problem, so each file
+    # must belong to a problem of the saved run and come through the same checks a new draft goes through.
+    # saved_run points the plan folder at the saved run's plan for the whole process; put it back afterwards.
+    monkeypatch.setattr(ai_tickets.plan, "PLAN_DIR", ai_tickets.plan.PLAN_DIR)
+    problems = ai_tickets.describe_all(ai_tickets.saved_run())
+    expected = {
+        f"{prefix}{number}.md": problem
+        for check, prefix in ai_tickets.PREFIXES.items()
+        for number, problem in enumerate(problems.get(check, []), start=1)
+        if not ai_tickets.is_example_ticket(problem)
+    }
+
+    drafts = {path.name: path.read_text(encoding="utf-8") for path in ai_tickets.OUTPUT_FOLDER.glob("*.md")}
+
+    assert set(drafts) == set(expected)
+    issues = {name: ai_tickets.draft_issues(draft, expected[name]) for name, draft in drafts.items()}
+    assert {name: found for name, found in issues.items() if found} == {}
