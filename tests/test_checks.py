@@ -181,7 +181,12 @@ def test_describes_days_with_no_data_at_all_once_for_every_event():
     assert "Event: purchase" in problems[1]
     assert "Days with no data for this event: 1 of 4." in problems[1]
     assert "Total events received on the 2 days with data: 19." in problems[1]
-    assert "On another 1 day no event arrived at all" in problems[1]
+    # The event's own days without data are counted apart from the day nothing arrived, and the total is given too, so
+    # a ticket copying the numbers can't understate how many days the event has no data.
+    assert (
+        "No event at all arrived on 1 other day, described in a separate problem, so this event has no data on 2 of 4 "
+        "days in all." in problems[1]
+    )
     assert "Events with data on every day of the period that had any data: page_view." in problems[1]
 
 

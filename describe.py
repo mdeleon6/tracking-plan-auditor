@@ -115,7 +115,8 @@ def describe_missing_days(
         ]
         if no_data:
             lines.append(
-                f"On another {plural(len(no_data), 'day')} no event arrived at all; those are described in a separate problem."
+                f"No event at all arrived on {plural(len(no_data), 'other day')}, described in a separate problem, so "
+                f"this event has no data on {len(gaps) + len(no_data)} of {total_days} days in all."
             )
         lines += [
             f"Events with data on {every_day}: {', '.join(complete_events) or 'none'}.",

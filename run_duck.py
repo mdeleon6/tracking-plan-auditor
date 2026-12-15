@@ -56,13 +56,18 @@ def check_database(path: Path) -> None:
         )
 
 
-def open_database(path: Path) -> duckdb.DuckDBPyConnection:
-    """Open a DuckDB file read-only, or explain why it can't be opened."""
+def check_database_exists(path: Path) -> None:
+    """Raise ValueError saying how to fix it when there is no database file at path."""
     if not path.is_file():
         raise ValueError(
             f"No database at {path}. Check the database setting, "
             "or build the shop sample with: python samples/make_shop_db.py"
         )
+
+
+def open_database(path: Path) -> duckdb.DuckDBPyConnection:
+    """Open a DuckDB file read-only, or explain why it can't be opened."""
+    check_database_exists(path)
     try:
         return duckdb.connect(str(path), read_only=True)
     except duckdb.Error as error:

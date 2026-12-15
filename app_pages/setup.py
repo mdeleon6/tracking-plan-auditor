@@ -164,8 +164,8 @@ def replaced_notice(
     """
     if unchanged:
         return "success", f"{file_name} already holds this file's contents, so nothing changed."
-    # Problems the audit would stop on come first, as a warning; the step for another source's folder is no problem,
-    # since that folder isn't audited until it is saved.
+    # Problems the audit would stop on, or a saved run out of reach just now, come first, as a warning; the step for
+    # another source's folder is no problem, since that folder isn't audited until it is saved.
     problems = [f"{conflict} Replace the other file to match before running the audit."] if conflict else []
     steps = []
     if path.parent.resolve() != plan_dir().resolve():
@@ -189,6 +189,8 @@ def replaced_notice(
                 last_run.restore()
                 if "results" in st.session_state:
                     steps.append("The last run made with this plan is back, with its drafts.")
+                elif reason := last_run.out_of_reach("run the audit on the Results page"):
+                    problems.append(reason)
                 else:
                     steps.append("Run the audit again on the Results page.")
     return ("warning" if problems else "success"), " ".join([f"{file_name} replaced.", *problems, *steps])
@@ -429,6 +431,8 @@ if saved:
         elif "results" in st.session_state:
             # Restore loaded the saved run made with these settings, e.g. after changing a setting and back.
             st.success("Settings saved. The last run made with them is back, with its drafts.")
+        elif reason := last_run.out_of_reach("run the audit on the Results page"):
+            st.warning(f"Settings saved. {reason}", icon=":material/warning:")
         else:
             st.success("Settings saved. Run the audit again on the Results page.")
     else:

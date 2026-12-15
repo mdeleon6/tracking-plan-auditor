@@ -1025,6 +1025,26 @@ def test_saving_while_the_inputs_cant_be_read_doesnt_say_the_run_is_kept(tmp_pat
     assert "results" not in page.session_state
 
 
+def test_saving_while_saved_runs_cant_be_matched_says_so_rather_than_to_run_the_audit_again(tmp_path, monkeypatch):
+    # Requirement: when saved runs can't be matched to the saved settings for now (e.g. BigQuery isn't answering),
+    # Setup doesn't send the user to rerun a paid audit: it says why none is shown.
+    import last_run
+
+    page, _ = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    assert (
+        not AppTest.from_function(keep_a_run_with_a_draft, args=(pickle.loads(SNAPSHOT.read_bytes()),)).run().exception
+    )
+    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda fresh=False: None)
+    next(box for box in page.number_input if box.label == "Required field coverage").set_value(0.9)
+
+    page = save_settings(page)
+
+    assert not page.success
+    assert page.warning[0].value.startswith(
+        "Settings saved. The settings, tracking plan files or data can't be read right now"
+    )
+
+
 def keep_a_run_with_a_draft(results: dict) -> None:
     """Run in a session: keep a run made with the current settings, and a paid draft, as the Tickets page does."""
     import streamlit as st
@@ -1351,6 +1371,71 @@ def test_an_audit_still_runs_when_the_app_folder_cant_be_written(tmp_path, monke
     assert not page.error
     assert page.warning[0].value.startswith("This run couldn't be saved for next time: ")
     assert "Required fields below 99%" in [heading.value for heading in page.subheader]
+
+
+def test_replacing_a_plan_file_while_the_inputs_cant_be_read_says_so_rather_than_to_run_the_audit_again(
+    tmp_path, monkeypatch
+):
+    # Requirement: when the saved runs can't be matched to the plan for now (e.g. BigQuery isn't answering), Setup
+    # doesn't send the user to rerun a paid audit after replacing a plan file: it says why none is shown.
+    import last_run
+
+    page, folder = plan_folder_copy(tmp_path, monkeypatch)
+    assert (
+        not AppTest.from_function(keep_a_run_with_a_draft, args=(pickle.loads(SNAPSHOT.read_bytes()),)).run().exception
+    )
+    monkeypatch.setattr(last_run, "inputs_fingerprint", lambda fresh=False: None)
+    changed = (folder / "calendar.csv").read_bytes().rstrip(b"\r\n") + b"\n20201010,A made-up holiday,\n"
+
+    page.file_uploader(key="upload_bigquery_calendar.csv_0").set_value(("calendar.csv", changed, "text/csv"))
+    page = page.run().button(key="use_bigquery_calendar.csv_0").click().run()
+
+    assert not page.exception
+    assert not page.success
+    assert page.warning[0].value.startswith(
+        "calendar.csv replaced. The settings, tracking plan files or data can't be read right now"
+    )
+
+
+def test_running_the_audit_without_the_duckdb_database_says_how_to_build_it(tmp_path, monkeypatch):
+    # Requirement: a missing database (e.g. the shop sample on a fresh clone, as it isn't committed) is named, with how
+    # to build the sample, rather than as a raw file error.
+    page, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    text = copy.read_text(encoding="utf-8").replace('source = "bigquery"', 'source = "duckdb"')
+    copy.write_text(text.replace('database = "samples/shop.duckdb"', 'database = "samples/missing.duckdb"'))
+    assert settings.load_settings()["database"] == "samples/missing.duckdb"
+
+    page = AppTest.from_file(str(ROOT / "app_pages" / "results.py"), default_timeout=60).run()
+    page = next(button for button in page.button if button.label == "Run audit").click().run()
+
+    assert not page.exception
+    assert "No database at " in page.error[0].value
+    assert "build the shop sample with: python samples/make_shop_db.py" in page.error[0].value
+
+
+def test_dates_ending_after_the_last_fully_listed_day_are_refused_before_bigquery_is_asked(tmp_path, monkeypatch):
+    # Requirement: the audit refuses dates ending on days still loading before asking BigQuery anything, so they cost
+    # no query and no wait when BigQuery is slow.
+    from datetime import date, timedelta
+
+    import last_run
+
+    _, copy = setup_page_with_settings_copy(tmp_path, monkeypatch)
+    yesterday = f"{date.today() - timedelta(days=1):%Y%m%d}"  # After the last fully listed day, 4 days ago.
+    copy.write_text(
+        settings.settings_text(settings.load_settings() | {"bigquery_end_date": yesterday}), encoding="utf-8"
+    )
+
+    def never(saved, fresh):
+        raise AssertionError("BigQuery was asked")
+
+    monkeypatch.setattr(last_run, "bigquery_data_version", never)
+    page = AppTest.from_file(str(ROOT / "app_pages" / "results.py"), default_timeout=60).run()
+    page = next(button for button in page.button if button.label == "Run audit").click().run()
+
+    assert not page.exception
+    assert page.error[0].value.startswith("The BigQuery dates to audit end on ")
+    assert "the last fully listed day: later days' data may still be loading" in page.error[0].value
 
 
 def test_putting_back_a_plan_file_says_the_run_made_with_it_is_back(tmp_path, monkeypatch):

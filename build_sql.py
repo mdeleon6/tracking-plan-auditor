@@ -108,7 +108,7 @@ def ga4_table_dates_sql(table: str) -> str:
     return (
         f"SELECT MIN({day}) AS first_day, MAX({day}) AS last_day FROM `{dataset}.INFORMATION_SCHEMA.TABLES` "
         f"WHERE STARTS_WITH(table_name, '{prefix}') AND table_type = 'BASE TABLE' "
-        f"AND REGEXP_CONTAINS({day}, '^[0-9]{{8}}$')"
+        f"AND REGEXP_CONTAINS({day}, '^[0-9]{{8}}$') AND SAFE.PARSE_DATE('%Y%m%d', {day}) IS NOT NULL"
     )
 
 

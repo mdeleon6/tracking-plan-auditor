@@ -115,6 +115,28 @@ def test_an_unreadable_saved_run_is_dropped(plan_copy):
     assert not path.exists()
 
 
+@pytest.mark.parametrize(
+    "contents",
+    [
+        b"cno_such_module\nThing\n(tR.",  # Whole, but holding a class a library update moved.
+        pickle.dumps({"results": {}, "a key a later version adds": 1}),  # Whole, but saved by another version.
+    ],
+    ids=["class moved", "another version"],
+)
+def test_a_saved_run_this_version_cant_read_is_never_deleted(plan_copy, contents):
+    # Requirement: only a broken run file (cut short or garbled) is deleted. A whole one this version can't read, e.g.
+    # after a pandas update, is skipped and kept, so its paid drafts come back with a version that reads it.
+    last_run.RUNS.mkdir(exist_ok=True)
+    path = last_run.run_file(last_run.inputs_fingerprint(), "unreadable-here")
+    path.write_bytes(contents)
+
+    page = new_session()
+
+    assert not page.exception
+    assert "results" not in page.session_state
+    assert path.read_bytes() == contents
+
+
 def test_results_and_tickets_say_when_the_run_was_made(plan_copy):
     assert (
         not AppTest.from_function(save_a_run_with_a_draft, args=(pickle.loads(SNAPSHOT.read_bytes()),)).run().exception

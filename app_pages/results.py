@@ -9,7 +9,7 @@ import last_run
 from checks import check_saved_results, find_days_without_data, split_never_seen
 from describe import group_consecutive_dates, plural
 from run_checks import DEMO, load_snapshot, run_all_checks
-from settings import SOURCES, load_settings, run_settings
+from settings import SOURCES, check_last_complete_day, load_settings, run_settings
 
 # The Event shown for days when no event arrived at all.
 NO_EVENTS = "No events at all"
@@ -80,6 +80,14 @@ def run_audit() -> None:
     """Run every check and keep the run, saying what was and wasn't kept. The caller holds the inputs lock."""
     # The fingerprint is taken before the run, so edits made outside the app while it runs make it stale, not current.
     # A run whose inputs can't be read could never be kept, so its paid queries aren't run.
+    if not DEMO:
+        try:
+            # Checked first, as the audit itself checks it first: dates ending on days still loading are refused before
+            # BigQuery is asked anything, so they cost no query and no wait.
+            check_last_complete_day(load_settings())
+        except (ValueError, OSError) as error:
+            st.error(str(error), icon=":material/error:")
+            return
     try:
         inputs = last_run.read_inputs_fingerprint(fresh=True)
     except (ValueError, OSError) as error:

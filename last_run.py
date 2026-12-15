@@ -30,6 +30,7 @@ import settings
 from bq import run_query
 from build_sql import ga4_tables_version_sql
 from run_checks import DEMO
+from run_duck import check_database_exists
 
 RUNS = Path(__file__).parent / "last_runs"
 KEYS = ("results", "drafts", "ran_at", "inputs", "run_id")
@@ -152,7 +153,9 @@ def read_inputs_fingerprint(fresh: bool = False) -> str:
         digest.update(b"tables\0" + bigquery_data_version(saved, fresh).encode())
     elif saved["source"] == "duckdb":
         database = settings.APP_FOLDER / saved["database"]
-        stat = database.stat()  # A missing database fails here, as the run would.
+        # A missing database fails here as the run would, saying how to build the sample.
+        check_database_exists(database)
+        stat = database.stat()
         digest.update(f"database {stat.st_size} {stat.st_mtime_ns}\0".encode())
         wal = database.with_name(database.name + ".wal")
         if wal.exists():
@@ -170,14 +173,16 @@ def run_file(inputs: str, run_id: str) -> Path:
 
 
 def runs_made_with(inputs: str) -> list[dict]:
-    """Return the saved runs made with these inputs, oldest first, deleting any unreadable file among them. The caller
-    holds the save lock."""
+    """Return the saved runs made with these inputs, oldest first, deleting any broken file among them (see read_run).
+    The caller holds the save lock."""
     runs = []
     for path in RUNS.glob(f"{inputs[:32]}_*.pkl"):
-        saved = read_run(path)
-        if saved is None:
+        try:
+            saved = read_run(path)
+        except BrokenRunError:
             path.unlink(missing_ok=True)
-        elif saved["inputs"] == inputs:
+            continue
+        if saved is not None and saved["inputs"] == inputs:
             runs.append(saved)
     return sorted(runs, key=lambda run: run["ran_at"])
 
@@ -194,9 +199,18 @@ def drafts_of(runs: list[dict]) -> dict:
     return drafts
 
 
+class BrokenRunError(Exception):
+    """A run file whose contents are cut short or garbled, so it can never be read and is deleted."""
+
+
 def read_run(path: Path) -> dict | None:
-    """Return the run saved in path, or None when there is none or its contents are unreadable. The caller holds the
-    save lock.
+    """Return the run saved in path, or None when there is none or it isn't one this version can read. The caller
+    holds the save lock.
+
+    Raises BrokenRunError when the contents are cut short or garbled. A whole run this version can't read (e.g. one
+    saved before a library update moved a class it holds, or by another version of the app) isn't broken: it is
+    skipped, never deleted, so its paid drafts come back with a version that reads it, and it goes only when it is
+    among the oldest beyond KEEP_RUNS (see prune).
 
     Raises OSError when the file can't be read right now (e.g. antivirus has it open), so a run that is only out of
     reach is never taken for a broken one and deleted. Every read, write and delete holds the lock, so none can
@@ -209,7 +223,9 @@ def read_run(path: Path) -> dict | None:
         return None
     try:
         saved = pickle.loads(data)
-    except Exception:  # Any contents that can't be unpickled count as no saved run.
+    except (pickle.UnpicklingError, EOFError) as error:
+        raise BrokenRunError(str(error)) from error
+    except Exception:  # Whole, but holding something this version can't rebuild.
         return None
     if not (
         isinstance(saved, dict)
@@ -219,6 +235,14 @@ def read_run(path: Path) -> dict | None:
     ):
         return None  # Not a run this version saved, so it can't be compared or checked.
     return saved
+
+
+def read_own_file(path: Path) -> dict | None:
+    """Return the run saved in a run's own file (see read_run), or None when it is broken too, as saving replaces it."""
+    try:
+        return read_run(path)
+    except BrokenRunError:
+        return None
 
 
 def has_run_time(ran_at: object) -> bool:
@@ -368,7 +392,7 @@ def save(new_run: bool = False, run: MutableMapping | None = None) -> bool:
     try:
         # Locked from read to write, so another tab's draft for the same run saved in between can't be overwritten.
         with save_lock():
-            saved = [found for found in (runs_made_with(run["inputs"]) if new_run else [read_run(path)]) if found]
+            saved = [found for found in (runs_made_with(run["inputs"]) if new_run else [read_own_file(path)]) if found]
             merged = drafts_of(saved)
             merged.update({key: run["drafts"][key] for key in run.get(MINE, ()) if key in run["drafts"]})
             run["drafts"].update(merged)
@@ -613,27 +637,34 @@ def restore() -> None:
         st.session_state[LOAD_FAILED] = True  # The lock or a file is busy for a moment: the next page load tries again.
 
 
+def out_of_reach(run_the_audit: str) -> str | None:
+    """Say why a saved run may only be out of reach just now, after a page load (see restore) left none in the session,
+    or None when nothing is: run_the_audit says where to run it, to see what's wrong.
+
+    So a page never sends anyone to pay for a run they already have, when it only couldn't be loaded or matched.
+    """
+    if st.session_state.get(LOAD_FAILED):
+        return (
+            "The saved run couldn't be loaded just now, as another tab is saving or a file is busy. Reload in a moment."
+        )
+    if runs_to_match() and inputs_fingerprint() is None:  # Reused from the page load's check: BigQuery isn't asked.
+        return (
+            "The settings, tracking plan files or data can't be read right now (e.g. BigQuery isn't answering), so the "
+            f"saved runs can't be matched to them and none is shown. Reload in a minute, or {run_the_audit} to see "
+            "what's wrong."
+        )
+    return None
+
+
 def explain_no_run(run_the_audit: str, to_do: str) -> None:
     """Say why a page has no run to show, and what to do: run_the_audit says where to run it (e.g. "run the audit on
     the Results page"), and to_do what for (e.g. "to draft tickets").
 
-    A saved run that only couldn't be loaded or matched just now isn't reported as missing, so nobody is sent to pay
-    for a run they already have.
+    A saved run that only couldn't be loaded or matched just now isn't reported as missing (see out_of_reach).
     """
     run_it = run_the_audit[0].upper() + run_the_audit[1:]
-    if st.session_state.get(LOAD_FAILED):
-        st.warning(
-            "The saved run couldn't be loaded just now, as another tab is saving or a file is busy. Reload in a moment.",
-            icon=":material/warning:",
-        )
-    elif runs_to_match() and inputs_fingerprint() is None:
-        # Reused from the page load's check, so this asks BigQuery nothing more.
-        st.warning(
-            "The settings, tracking plan files or data can't be read right now (e.g. BigQuery isn't answering), so the "
-            f"saved runs can't be matched to them and none is shown. Reload in a minute, or {run_the_audit} to see "
-            "what's wrong.",
-            icon=":material/warning:",
-        )
+    if reason := out_of_reach(run_the_audit):
+        st.warning(reason, icon=":material/warning:")
     elif has_saved_runs():
         st.info(
             "No saved run was made with the current settings, tracking plan files and data, so none is shown. "

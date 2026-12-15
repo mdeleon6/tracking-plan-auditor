@@ -331,4 +331,6 @@ def test_the_export_dates_query_reads_only_daily_tables_not_views():
     assert "`project.dataset.INFORMATION_SCHEMA.TABLES`" in sql
     assert "SUBSTR(table_name, 8)" in sql
     assert "'^[0-9]{8}$'" in sql
+    # And only real dates: a table named like events_99999999 can't give a first or last day that isn't one.
+    assert "SAFE.PARSE_DATE('%Y%m%d', SUBSTR(table_name, 8)) IS NOT NULL" in sql
     assert "table_type = 'BASE TABLE'" in sql
