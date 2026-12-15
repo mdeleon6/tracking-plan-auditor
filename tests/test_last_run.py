@@ -105,8 +105,19 @@ def test_other_files_in_the_plan_folder_do_not_drop_the_run(plan_copy):
     assert "results" in new_session().session_state
 
 
-def test_an_unreadable_saved_run_is_dropped(plan_copy):
+@pytest.mark.parametrize(
+    "contents",
+    [
+        b"cut short",
+        b"\x80\x04\x8c\x02\xff\xfe\x94.",  # Text no pickle could hold.
+        b"\x80\x04\x8e" + (2**63 + 5).to_bytes(8, "little") + b"x",  # A length no pickle could hold.
+    ],
+    ids=["cut short", "bad text", "impossible length"],
+)
+def test_an_unreadable_saved_run_is_dropped(plan_copy, contents):
+    # Requirement: a run file that can only be bad bytes is deleted, so it never takes a place among the runs kept.
     path = unreadable_run()
+    path.write_bytes(contents)
 
     page = new_session()
 
@@ -834,6 +845,51 @@ def test_when_bigquery_cant_be_asked_the_run_cant_be_checked(monkeypatch, real_e
     monkeypatch.setattr(last_run, "run_query", unreachable)
 
     assert last_run.inputs_fingerprint(fresh=True) is None
+
+
+def test_a_page_load_that_times_out_never_replaces_the_answer_a_run_got_meanwhile(monkeypatch, real_export_check):
+    # Requirement: when one tab's page-load check times out after another tab's run got an answer, the answer is kept,
+    # so later clicks don't say BigQuery isn't answering when it just answered.
+    import threading
+
+    import pandas as pd
+
+    asked = threading.Event()
+    answered = threading.Event()
+
+    def run_query(sql, timeout=None):
+        if timeout is None:  # The run's own check.
+            return pd.DataFrame({"table_id": ["events_20201101"], "last_modified_time": ["t1"], "row_count": [10]})
+        asked.set()
+        answered.wait(5)  # The page load's check, still waiting when the run's is answered.
+        raise ValueError("BigQuery could not be reached: no answer in time.")
+
+    monkeypatch.setattr(last_run, "run_query", run_query)
+    saved = {
+        "billing_project": "p",
+        "table": "project.dataset.events_*",
+        "start_date": "20201101",
+        "end_date": "20201101",
+    }
+    said = []
+
+    def check_on_page_load():
+        try:
+            last_run.bigquery_data_version(saved, fresh=False)
+        except ValueError as error:
+            said.append(str(error))
+
+    page_load = threading.Thread(target=check_on_page_load)
+    page_load.start()
+    assert asked.wait(5)
+
+    version = last_run.bigquery_data_version(saved, fresh=True)  # The run, asking after the page load did.
+    answered.set()
+    page_load.join(5)
+
+    assert not page_load.is_alive()
+    assert said == ["BigQuery could not be reached: no answer in time."]
+    assert last_run.bigquery_data_version(saved, fresh=False) == version  # A later click reuses the answer.
 
 
 def test_bigquery_not_answering_is_remembered_so_clicks_dont_wait_on_it_again(monkeypatch, real_export_check):

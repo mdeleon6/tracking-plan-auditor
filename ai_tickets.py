@@ -79,10 +79,12 @@ def reply_text(response) -> str:
 def draft_ticket(problem: str) -> str:
     """Ask Claude to draft a ticket for one detected problem.
 
-    A draft that fails the checks (see draft_issues) is sent back with what is wrong, up to MAX_REVISIONS times. The
-    first draft that passes is returned. When none does, or a correction fails (an API error, a cut-off reply), the
-    finished draft with the fewest flags (see count_flags) is returned: it keeps its flags on the Tickets page, so it
-    is never taken for a correct one, and the calls already paid for aren't wasted.
+    A draft that fails the checks (see draft_issues) is sent back with what is wrong, up to MAX_REVISIONS times, or
+    until a correction comes back with exactly what the draft before it had flagged: sending the same correction again
+    would pay for another call that most likely changes nothing. The first draft that passes is returned. When none
+    does, or a correction fails (an API error, a cut-off reply), the finished draft with the fewest flags (see
+    count_flags) is returned: it keeps its flags on the Tickets page, so it is never taken for a correct one, and the
+    calls already paid for aren't wasted.
     """
     client = anthropic.Anthropic()
     example_path = Path(__file__).parent / "findings" / "003-purchase-missing-shipping-tier.md"
@@ -93,6 +95,7 @@ def draft_ticket(problem: str) -> str:
     messages = [{"role": "user", "content": user_message}]
 
     best = None
+    previous = None
     for _ in range(MAX_REVISIONS + 1):
         try:
             response = client.beta.messages.create(
@@ -115,7 +118,10 @@ def draft_ticket(problem: str) -> str:
         # A correction can come back worse, so the draft with the fewest flags is kept; of equals, the latest.
         if best is None or flags <= best[0]:
             best = (flags, draft)
-        issues = draft_issues(draft, problem)
+        # The issues name every flagged number and date, so the same issues mean the correction changed nothing.
+        if (issues := draft_issues(draft, problem)) == previous:
+            break
+        previous = issues
         correction = "Revise the ticket. " + " ".join(issues) + " Return the whole corrected ticket and nothing else."
         messages += [{"role": "assistant", "content": draft}, {"role": "user", "content": correction}]
     return best[1]

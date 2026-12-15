@@ -55,8 +55,9 @@ DATA_CHECK_SECONDS = 60
 # checks wait as long as its queries do.
 DATA_CHECK_TIMEOUT_SECONDS = 10
 # The GA4 export tables' last change, by billing project, table and dates: (when it was asked, the answer, or why
-# BigQuery couldn't give one).
+# BigQuery couldn't give one). Shared by every tab, so it is only changed holding DATA_VERSIONS_LOCK.
 DATA_VERSIONS: dict[tuple[str, ...], tuple[float, str | ValueError]] = {}
+DATA_VERSIONS_LOCK = threading.Lock()
 
 if os.name == "nt":
     import msvcrt
@@ -110,13 +111,24 @@ def bigquery_data_version(saved: dict, fresh: bool) -> str:
             raise ValueError(str(asked[1]))
         return asked[1]
     sql = ga4_tables_version_sql(saved["table"], saved["start_date"], saved["end_date"])
+    asked_at = time.monotonic()
     try:
         version = run_query(sql, timeout=None if fresh else DATA_CHECK_TIMEOUT_SECONDS).to_csv(index=False)
     except ValueError as error:
-        DATA_VERSIONS[key] = (time.monotonic(), error)
+        keep_data_version(key, asked_at, error)
         raise
-    DATA_VERSIONS[key] = (time.monotonic(), version)
+    keep_data_version(key, asked_at, version)
     return version
+
+
+def keep_data_version(key: tuple[str, ...], asked_at: float, answer: str | ValueError) -> None:
+    """Keep an answer from BigQuery for other page loads to reuse, unless another tab asked later and kept its answer
+    already: e.g. a page load that waited out its timeout never replaces the answer a run got meanwhile. The lock isn't
+    held while BigQuery is asked, so no tab waits on another's query."""
+    with DATA_VERSIONS_LOCK:
+        kept = DATA_VERSIONS.get(key)
+        if kept is None or kept[0] <= asked_at:
+            DATA_VERSIONS[key] = (asked_at, answer)
 
 
 def inputs_fingerprint(fresh: bool = False) -> str | None:
@@ -200,17 +212,18 @@ def drafts_of(runs: list[dict]) -> dict:
 
 
 class BrokenRunError(Exception):
-    """A run file whose contents are cut short or garbled, so it can never be read and is deleted."""
+    """A run file whose contents can only be bad bytes (see read_run), so it can never be read and is deleted."""
 
 
 def read_run(path: Path) -> dict | None:
     """Return the run saved in path, or None when there is none or it isn't one this version can read. The caller
     holds the save lock.
 
-    Raises BrokenRunError when the contents are cut short or garbled. A whole run this version can't read (e.g. one
-    saved before a library update moved a class it holds, or by another version of the app) isn't broken: it is
-    skipped, never deleted, so its paid drafts come back with a version that reads it, and it goes only when it is
-    among the oldest beyond KEEP_RUNS (see prune).
+    Raises BrokenRunError when the contents can only be bad bytes: cut short, not a pickle, or holding text or a length
+    no pickle could. Any other failure is skipped, never deleted, as it may be a whole run this version can't read
+    (e.g. one saved before a library update moved or changed a class it holds, by a newer Python, or by another version
+    of the app; or the machine is out of memory for now): its paid drafts come back with a version that reads it, and
+    it goes only when it is among the oldest beyond KEEP_RUNS (see prune).
 
     Raises OSError when the file can't be read right now (e.g. antivirus has it open), so a run that is only out of
     reach is never taken for a broken one and deleted. Every read, write and delete holds the lock, so none can
@@ -223,7 +236,7 @@ def read_run(path: Path) -> dict | None:
         return None
     try:
         saved = pickle.loads(data)
-    except (pickle.UnpicklingError, EOFError) as error:
+    except (pickle.UnpicklingError, EOFError, UnicodeDecodeError, OverflowError) as error:
         raise BrokenRunError(str(error)) from error
     except Exception:  # Whole, but holding something this version can't rebuild.
         return None

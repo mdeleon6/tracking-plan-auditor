@@ -219,13 +219,25 @@ def test_a_clean_draft_is_not_sent_back(monkeypatch):
 
 
 def test_drafts_still_flagged_after_the_last_revision_return_the_latest_of_the_least_flagged(monkeypatch):
-    # Requirement: when no draft passes, the one with the fewest flags is kept; of equals, the latest.
-    drafts = [f"# Draft {name}\n**Severity:** High\nData starts on Nov 23, 2020." for name in ("one", "two", "three")]
+    # Requirement: when no draft passes, the one with the fewest flags is kept; of equals, the latest. Each correction
+    # changes what is flagged (another wrong date each time), so every revision is made.
+    drafts = [f"# Draft\n**Severity:** High\nData starts on Nov {day}, 2020." for day in (23, 24, 25)]
     sent = []
     monkeypatch.setattr(ai_tickets.anthropic, "Anthropic", lambda: replying_client(drafts, sent))
 
     assert ai_tickets.draft_ticket(PROBLEM) == drafts[-1]
     assert len(sent) == ai_tickets.MAX_REVISIONS + 1
+
+
+def test_a_correction_that_leaves_the_same_flags_is_not_sent_back_again(monkeypatch):
+    # Requirement: a correction that comes back with exactly what the draft before it had flagged isn't paid for
+    # again, as the same correction would most likely change nothing; the latest of them is kept, with its flags.
+    drafts = [f"# Draft {name}\n**Severity:** High\nData starts on Nov 23, 2020." for name in ("one", "two", "three")]
+    sent = []
+    monkeypatch.setattr(ai_tickets.anthropic, "Anthropic", lambda: replying_client(drafts, sent))
+
+    assert ai_tickets.draft_ticket(PROBLEM) == drafts[1]
+    assert len(sent) == 2
 
 
 def test_a_correction_that_comes_back_worse_does_not_replace_a_better_draft(monkeypatch):
