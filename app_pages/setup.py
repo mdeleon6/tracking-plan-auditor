@@ -282,8 +282,8 @@ with st.form("settings"):
         "a full path, or one relative to the app folder.",
     )
     saved_dates = (to_date(settings[f"{source}_start_date"]), to_date(settings[f"{source}_end_date"]))
-    # Only the saved source's dates must end by the last fully listed day (see check_dates), so the other source's may
-    # end later. The picker can't show a day past it, so they are brought back to it, and saved that way.
+    # Only the saved source's dates must end by the last fully listed day (see check_last_complete_day), so the other
+    # source's may end later. The picker can't show a day past it, so they are brought back to it, and saved that way.
     shown_dates = tuple(min(day, latest) for day in saved_dates)
     if saved_dates[0] > latest:
         st.info(

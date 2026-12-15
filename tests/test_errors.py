@@ -413,3 +413,12 @@ def test_a_duckdb_audit_reports_no_missing_days_for_a_deprecated_event_that_stop
 
     assert results["missing_days"] == {}
     assert results["events"]["deprecated_still_firing"] == {"refund"}
+
+
+def test_a_duckdb_wrong_type_ticket_says_the_field_is_a_column(tmp_path, monkeypatch):
+    small_shop(tmp_path, monkeypatch, "purchase,tax,column,string,yes,metric,active,event,revenue\n")
+
+    (problem,) = describe_all(run_duck.run_all_checks_duckdb())["type_mismatches"]
+
+    # Only GA4 has event_params, so a ticket naming them would send the reader to a place DuckDB data doesn't have.
+    assert "Field: tax (location: column; used in: revenue)" in problem

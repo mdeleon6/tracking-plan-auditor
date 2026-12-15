@@ -279,9 +279,10 @@ def print_summary(results: dict) -> None:
     print("Deprecated events still firing:", sorted(results["events"]["deprecated_still_firing"]))
     print("Field gaps:", len(results["field_gaps"]))
     print("Field pairs missing together:", int((results["co_missing"]["missing_both"] > 0).sum()))
-    print("Coverage drop days:", len(results["coverage_drops"]))
-    print("Coverage shift days:", len(results["coverage_shifts"]))
-    print("Type mismatch days:", len(results["type_mismatches"]))
+    # Days, not rows: one day can have several events or fields flagged.
+    print("Coverage drop days:", results["coverage_drops"]["event_date"].nunique())
+    print("Coverage shift days:", results["coverage_shifts"]["event_date"].nunique())
+    print("Type mismatch days:", results["type_mismatches"]["event_date"].nunique())
     print("Dependency breaks:", len(results["dependency_breaks"]))
     print("Events with repeated product counts:", sorted(results["repeated_item_counts"]["event_name"]))
     settings = results["settings"]
@@ -289,7 +290,7 @@ def print_summary(results: dict) -> None:
     print("Days with no data at all:", len(no_data))
     missing = {event: len(days) for event, days in results["missing_days"].items()}
     print("Missing days while other events arrived:", missing)
-    print("Low days:", len(results["low_days"]))
+    print("Low days:", results["low_days"]["event_date"].nunique())
 
 
 if __name__ == "__main__":

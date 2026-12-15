@@ -298,7 +298,11 @@ def describe_all(results: dict) -> dict[str, list[str]]:
             window=settings["shift_window_days"],
         ),
         "type_mismatches": describe_type_mismatches(
-            results["type_mismatches"], field_uses, settings["start_date"], settings["end_date"]
+            results["type_mismatches"],
+            field_uses,
+            settings["start_date"],
+            settings["end_date"],
+            location="column" if settings.get("source") == "duckdb" else "event_params",
         ),
         "missing_days": describe_missing_days(
             results["missing_days"],

@@ -156,8 +156,9 @@ if unreadable := results.get("unreadable_dates"):
     st.warning(unreadable_dates_message(unreadable), icon=":material/event_busy:")
 with st.container(horizontal=True):
     st.metric("Field gaps", f"{len(results['field_gaps']):,}", border=True)
-    st.metric("Type mismatch days", f"{len(results['type_mismatches']):,}", border=True)
-    st.metric("Low days", f"{len(results['low_days']):,}", border=True)
+    # Days, not rows: one day can have several events low, or several fields with the wrong type.
+    st.metric("Type mismatch days", f"{results['type_mismatches']['event_date'].nunique():,}", border=True)
+    st.metric("Low days", f"{results['low_days']['event_date'].nunique():,}", border=True)
     st.metric("Planned events never received", f"{len(results['events']['missing_in_data']):,}", border=True)
 
 events, fields, coverage, volume, types, rules = st.tabs(["Events", "Fields", "Coverage", "Volume", "Types", "Rules"])

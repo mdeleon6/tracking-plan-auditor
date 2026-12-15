@@ -35,6 +35,7 @@ from describe import (
     describe_type_mismatches,
     format_day_with_holiday,
     group_consecutive_dates,
+    percent,
     plural,
 )
 
@@ -1220,3 +1221,61 @@ def test_the_terminal_summary_counts_days_with_no_data_at_all(capsys):
     assert "Days with no data at all: 2" in lines
     assert not any("event_date" in line for line in lines)
     assert any(line.startswith("Missing days while other events arrived: {") for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("share", "below", "shown"),
+    [
+        (0.881, 0.99, 88.1),
+        (0.9896, 0.99, 98.96),
+        (0.98999, 0.99, 98.999),
+        (0.4996, 0.5, 49.96),
+        (0.99951, None, 99.95),
+        (0.0004, None, 0.04),
+        (1.0, None, 100.0),
+        (0.0, 0.99, 0.0),
+    ],
+)
+def test_a_percentage_never_reads_as_reaching_a_threshold_it_missed_or_as_all_or_none(share, below, shown):
+    assert percent(share, below) == shown
+
+
+def test_tickets_for_near_misses_show_the_miss():
+    gaps = pd.DataFrame(
+        [("purchase", "tax", "column", "event", 0.9896, False)],
+        columns=["event_name", "field_name", "location", "measured_per", "coverage_rate", "never_seen"],
+    )
+    pairs = pd.DataFrame(columns=RESULT_COLUMNS["co_missing"])
+    drops = pd.DataFrame(columns=RESULT_COLUMNS["coverage_drops"])
+    low = pd.DataFrame([("20260105", "purchase", 4996, "Monday", 10000.0, 0.4996)], columns=RESULT_COLUMNS["low_days"])
+    breaks = pd.DataFrame(
+        [("purchase", "add_to_cart", "needs it", "20260105", 10400, 10000, 10400, 10000, 0.001)],
+        columns=RESULT_COLUMNS["dependency_breaks"],
+    )
+
+    (gap,) = describe_field_gaps(gaps, {}, pairs, drops)
+    (alone,) = describe_low_days_by_event(low, low.iloc[:0], {}, {}, {}, {}, "Jan 2026")
+    (together,) = describe_low_days_together(low, {}, {}, {}, "Jan 2026", min_events=1)
+    (dependency,) = describe_dependency_breaks(breaks, {}, "Jan 2026")
+
+    assert "missing each field: 1.04%. Gap to threshold: 0.04 percentage points." in gap
+    assert "all with coverage 98.96%:" in gap
+    assert "49.96% of typical" in alone
+    assert "purchase 49.96%" in together
+    assert "purchase fired 1.04 times as often as add_to_cart" in dependency
+
+
+def test_the_terminal_summary_counts_days_not_rows(capsys):
+    import pickle
+
+    from run_checks import SNAPSHOT, print_summary
+
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    # Two events low on one day, and one on another: two low days.
+    results["low_days"] = pd.DataFrame(
+        {"event_date": ["20201224", "20201224", "20201225"], "event_name": ["purchase", "view_item", "purchase"]}
+    )
+
+    print_summary(results)
+
+    assert "Low days: 2" in capsys.readouterr().out.splitlines()

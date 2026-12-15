@@ -1,6 +1,7 @@
 """Turn check results into problem descriptions: the text Claude writes tickets from."""
 
 import re
+from collections.abc import Callable
 
 import numpy as np
 import pandas as pd
@@ -11,6 +12,25 @@ from checks import find_days_without_data, period_days, split_never_seen
 def plural(count: int, noun: str) -> str:
     """Write a count with its noun, singular for 1: 1 day, 2 days."""
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def round_clearly(value: float, misleads: Callable[[float], bool]) -> float:
+    """Round to 1 decimal, or to as many as it takes until what is shown doesn't mislead, up to 6."""
+    for digits in range(1, 7):
+        shown = round(value, digits)
+        if not misleads(shown):
+            break
+    return shown
+
+
+def percent(share: float, below: float | None = None) -> float:
+    """Write a share as a percentage, rounded so it never reads as 0% or 100% when it isn't, nor, for a share flagged
+    for being below a threshold, as reaching it: 98.96% stays 98.96% next to "below 99%", not 99.0%."""
+    value = share * 100
+    limit = None if below is None else round(below * 100, 6)
+    return round_clearly(
+        value, lambda shown: (shown in (0, 100) and shown != value) or (limit is not None and shown >= limit)
+    )
 
 
 def group_consecutive_dates(dates: set[str]) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
@@ -177,13 +197,14 @@ def describe_field_gaps(
     """Group field gaps into problem descriptions, one per event and coverage rate."""
     problems = []
     for (event_name, rate), rows in gaps.groupby(["event_name", "coverage_rate"]):
-        missing = round((1 - rate) * 100, 1)
-        gap = round((min_coverage - rate) * 100, 1)
+        coverage = percent(rate, below=min_coverage)
+        missing = round(100 - coverage, 6)  # From the coverage shown, so the two always add up to 100%.
+        gap = percent(min_coverage - rate)
         lines = [
             f"Check: required field coverage. A field is flagged when coverage is below {min_coverage * 100:g}%.",
             f"Event: {event_name}",
             f"Share of events or products missing each field: {missing}%. Gap to threshold: {gap} percentage points.",
-            f"Flagged fields, all with coverage {round(rate * 100, 1)}%:",
+            f"Flagged fields, all with coverage {coverage}%:",
         ]
         if period is not None:
             lines.insert(1, f"Data period: {period}.")
@@ -295,8 +316,8 @@ def describe_coverage_drops(
         for start, end in group_consecutive_dates(set(days["event_date"])):
             stretch = days[(dates >= start) & (dates <= end)]
             present, total = int(stretch["present"].sum()), int(stretch["total"].sum())
-            parts.append(f"{format_stretch(start, end)}: {present} of {total} ({round(present / total * 100, 1)}%)")
-        typical = round(days["typical"].iloc[0] * 100, 1)
+            parts.append(f"{format_stretch(start, end)}: {present} of {total} ({percent(present / total)}%)")
+        typical = percent(days["typical"].iloc[0])
         missing_on_days = int((days["total"] - days["present"]).sum())
         text = f"(typical daily coverage {typical}%, {missing_on_days} missing records on these days): " + "; ".join(
             parts
@@ -322,20 +343,20 @@ def describe_coverage_shifts(
         return []
     lines = [
         (
-            f"Days when coverage was more than {max_drop * 100:g} percentage points below the previous {plural(window, 'day')} with data combined, and too large to be chance at that day's volume (binomial test, corrected for the number of days checked). "
+            f"Days when coverage was more than {max_drop * 100:g} percentage points below the previous {plural(window, 'day')} with data combined, and too large to be chance at that day's volume (statistical test, corrected for the number of days checked). "
             "A flagged day can mark where a lasting change starts: once the lower level becomes normal, later days are not flagged."
         ),
     ]
     for _, row in rows.iterrows():
         day = format_day(pd.to_datetime(row["event_date"], format="%Y%m%d"))
-        coverage = round(row["coverage"] * 100, 1)
-        before = round(row["before"] * 100, 1)
+        coverage = percent(row["coverage"])
+        before = percent(row["before"])
         if pd.isna(row["after"]):
             after = "none in the data"
         elif row["after"] >= row["before"] - max_drop:
-            after = f"{round(row['after'] * 100, 1)}%, back within {max_drop * 100:g} points of the previous {plural(window, 'day')} combined"
+            after = f"{percent(row['after'])}%, back within {max_drop * 100:g} points of the previous {plural(window, 'day')} combined"
         else:
-            after = f"{round(row['after'] * 100, 1)}%, still more than {max_drop * 100:g} points below the previous {plural(window, 'day')} combined"
+            after = f"{percent(row['after'])}%, still more than {max_drop * 100:g} points below the previous {plural(window, 'day')} combined"
         lines.append(
             f"- {row['field_name']} on {day}: {row['present']} of {row['total']} ({coverage}%), previous {plural(window, 'day')} combined {before}%, next day with data {after}"
         )
@@ -343,9 +364,14 @@ def describe_coverage_shifts(
 
 
 def describe_type_mismatches(
-    mismatches: pd.DataFrame, uses: dict[tuple[str, str], str], start_date: str, end_date: str
+    mismatches: pd.DataFrame,
+    uses: dict[tuple[str, str], str],
+    start_date: str,
+    end_date: str,
+    location: str = "event_params",
 ) -> list[str]:
-    """Write one problem per event and field that arrived with a different type than the plan sets.
+    """Write one problem per event and field that arrived with a different type than the plan sets. location is where
+    the source keeps the fields whose types are checked: event_params in GA4, columns in DuckDB.
 
     Lists the days with only the wrong type and the days with none, so the ticket never has to work them out.
     """
@@ -359,7 +385,7 @@ def describe_type_mismatches(
             "Check: field data type. A field is flagged when any value arrives as a different type than the tracking plan sets.",
             f"Data period: {period}.",
             f"Event: {event_name}",
-            f"Field: {field} (location: event_params; used in: {uses.get((event_name, field), 'not listed')})",
+            f"Field: {field} (location: {location}; used in: {uses.get((event_name, field), 'not listed')})",
             f"Type set by the tracking plan: {planned}. Some values arrived as: {received}.",
             "Days with values of the wrong type:",
         ]
@@ -368,7 +394,7 @@ def describe_type_mismatches(
             stretch = days[(dates >= start) & (dates <= end)]
             wrong, total = int(stretch["wrong_type"].sum()), int(stretch["total"].sum())
             lines.append(
-                f"- {format_stretch(start, end)}: {wrong} of {plural(total, 'value')} ({round(wrong / total * 100, 1)}%)"
+                f"- {format_stretch(start, end)}: {wrong} of {plural(total, 'value')} ({percent(wrong / total)}%)"
             )
         # Values of the planned type, counted directly: total also holds values with no content, which are neither type.
         right_type = days["text_values"] if planned == "string" else days["number_values"]
@@ -412,9 +438,9 @@ def describe_dependency_breaks(breaks: pd.DataFrame, uses: dict[str, str], perio
             f"On those days {event} fired {plural(event_total, 'time')} and {required} fired {plural(required_total, 'time')}.",
         ]
         if required_total > 0:
-            lines.append(
-                f"{event} fired {round(event_total / required_total, 1)} times as often as {required} on those days."
-            )
+            # Every day listed had more of this event, so it never reads as 1.0 times as often.
+            times = round_clearly(event_total / required_total, lambda shown: shown <= 1)
+            lines.append(f"{event} fired {times} times as often as {required} on those days.")
         else:
             lines.append(f"{required} never fired on those days.")
         lines.append(
@@ -444,9 +470,8 @@ def describe_repeated_item_counts(
     ]
     for _, row in repeated.iterrows():
         event = row["event_name"]
-        percent = round(row["share"] * 100, 1)
         lines.append(
-            f"- {event}: {row['events']} of {plural(row['total'], 'record')} with products ({percent}%) carry exactly {row['items_in_event']} products. "
+            f"- {event}: {row['events']} of {plural(row['total'], 'record')} with products ({percent(row['share'])}%) carry exactly {row['items_in_event']} products. "
             f"No record carries more than {row['max_items']}. Used in, according to the tracking plan: {uses.get(event, 'not listed')}."
         )
     not_flagged = sorted(checked - set(repeated["event_name"]))
@@ -520,9 +545,8 @@ def describe_low_days_by_event(
             "Flagged days:",
         ]
         for _, row in rows.sort_values("event_date").iterrows():
-            percent = round(row["ratio"] * 100, 1)
             lines.append(
-                f"- {format_day_with_holiday(row['event_date'], holidays)}: {plural(row['event_count'], 'event')}, typical {row['typical']:g}, {percent}% of typical"
+                f"- {format_day_with_holiday(row['event_date'], holidays)}: {plural(row['event_count'], 'event')}, typical {row['typical']:g}, {percent(row['ratio'], below=min_ratio)}% of typical"
             )
 
         grouped_days = sorted(together[together["event_name"] == event_name]["event_date"])
@@ -576,7 +600,7 @@ def describe_low_days_together(
     ]
     for event_date, rows in together.groupby("event_date"):
         drops = ", ".join(
-            f"{row['event_name']} {round(row['ratio'] * 100, 1)}%"
+            f"{row['event_name']} {percent(row['ratio'], below=min_ratio)}%"
             for _, row in rows.sort_values("event_name").iterrows()
         )
         lines.append(

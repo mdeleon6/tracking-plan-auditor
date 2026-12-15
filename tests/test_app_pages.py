@@ -389,6 +389,19 @@ def test_results_page_shows_typical_counts_without_a_trailing_decimal():
     assert json.loads(low_days.proto.columns)["typical"]["type_config"]["format"] == "localized"
 
 
+def test_results_page_counts_days_not_rows_for_low_and_wrong_type_days():
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    for check in ("low_days", "type_mismatches"):
+        # Two rows on one day, and one on another: two days.
+        rows = results[check].iloc[:3]
+        results[check] = rows.assign(event_date=["20201224", "20201224", "20201225"])
+
+    shown = {metric.label: metric.value for metric in render_results(results).metric}
+
+    assert shown["Low days"] == "2"
+    assert shown["Type mismatch days"] == "2"
+
+
 @pytest.mark.parametrize("name", ["results", "tickets"])
 def test_pages_show_a_run_whose_coverage_never_dropped(name):
     # A healthy site has no coverage drops to list, which is a result to show, not an error.
