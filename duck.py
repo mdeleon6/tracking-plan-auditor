@@ -7,8 +7,13 @@ import pandas as pd
 
 from checks import CO_MISSING_COLUMNS
 
-# event_date as YYYYMMDD text, whether the column is a DATE, a TIMESTAMP, or text like 20260101 or 2026-01-01.
-DAY = "replace(left(CAST(event_date AS VARCHAR), 10), '-', '')"
+# The day written at the start of event_date, whether the column is a DATE, a TIMESTAMP, a number like 20260101, or text
+# like 20260101, 2026-01-01 or 2026-1-1, with or without a time after it. Blank when it starts with anything else.
+WRITTEN_DAY = (
+    r"regexp_extract(CAST(event_date AS VARCHAR), '^\s*(\d{4}-\d{1,2}-\d{1,2}|\d{8})(?:\.0)?\s*(?:[ T].*)?$', 1)"
+)
+# event_date as YYYYMMDD text, or NULL when it isn't a real day the audit can read (blank, 01/05/2026, 2026-02-30).
+DAY = f"strftime(try_strptime({WRITTEN_DAY}, ['%Y-%m-%d', '%Y%m%d']), '%Y%m%d')"
 
 
 def name(identifier: str) -> str:
@@ -88,15 +93,26 @@ def data_dates(con: duckdb.DuckDBPyConnection) -> tuple[str, str] | None:
 
     Only rows whose event_date reads as a real day count, so values like 01/05/2026 or blanks can't be reported as days.
     """
-    readable = f"length({DAY}) = 8 AND try_strptime({DAY}, '%Y%m%d') IS NOT NULL"
     parts = [
-        f"SELECT MIN({DAY}) AS first_day, MAX({DAY}) AS last_day FROM {name(table)} WHERE {readable}"
-        for table in event_tables(con)
+        f"SELECT MIN({DAY}) AS first_day, MAX({DAY}) AS last_day FROM {name(table)}" for table in event_tables(con)
     ]
     if not parts:
         return None
     first, last = con.sql(f"SELECT MIN(first_day), MAX(last_day) FROM ({' UNION ALL '.join(parts)})").fetchall()[0]
     return None if first is None else (first, last)
+
+
+def unreadable_dates(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
+    """Return how many rows of each event table have an event_date that isn't a day the audit can read, for the tables
+    with any. No check can count them, as nothing says which day, or even which period, they belong to."""
+    parts = [
+        f"SELECT {text(table)} AS event_name, COUNT(*) AS records FROM {name(table)} WHERE {DAY} IS NULL"
+        for table in event_tables(con)
+    ]
+    if not parts:
+        return {}
+    rows = con.sql(f"SELECT * FROM ({' UNION ALL '.join(parts)}) WHERE records > 0 ORDER BY event_name").fetchall()
+    return dict(rows)
 
 
 def has_rows(con: duckdb.DuckDBPyConnection) -> bool:

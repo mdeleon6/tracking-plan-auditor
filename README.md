@@ -35,6 +35,7 @@ Full write-ups: [`view_item_list`](findings/001-view-item-list.md), [`purchase`]
 **Data sources**
 - Reads GA4 from BigQuery, or data stored as one table per event from DuckDB (chosen on the Setup page, or `source` in `settings.toml`). Both run the same checks
 - Counts inside the database and downloads only totals (e.g. how many purchases sent each field on each day), never individual events. This keeps downloads small on large exports, and no user-level data leaves the warehouse
+- On DuckDB, records whose `event_date` isn't a real day (blank, or unclear like 01/07/2026) can't be put on any day, so no check counts them. The app says how many there are and for which events, instead of dropping them silently
 - If a check can't apply to the data, the app says so and why, instead of showing an empty pass. For example, product counts are "Not run on this data" when each record holds one product
 
 **Checks**

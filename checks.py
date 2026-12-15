@@ -64,6 +64,18 @@ def no_data_message(start_date: str, end_date: str, covered: tuple[str, str] | N
     return f"{message} {covered_dates_hint(start_date, end_date, *covered, 'The data runs')}"
 
 
+def unreadable_dates_message(unreadable: dict[str, int]) -> str:
+    """Say how many records were left out of every check because their event_date can't be read, by event."""
+    total = sum(unreadable.values())
+    records, them = ("1 record", "it") if total == 1 else (f"{total:,} records", "them")
+    events = ", ".join(f"{event} {count:,}" for event, count in sorted(unreadable.items()))
+    return (
+        f"No check counts {records} in the database, as the event_date isn't a day the audit can read: {events}. "
+        f"These events can look lower, or missing, without {them}. Store event_date as a date, or as text like "
+        "20260105 or 2026-01-05."
+    )
+
+
 def check_has_data(daily: pd.DataFrame, start_date: str, end_date: str) -> None:
     """Stop a BigQuery audit if no events fall between the dates, since every check would report false problems.
 

@@ -1190,4 +1190,5 @@ def test_the_terminal_summary_counts_days_with_no_data_at_all(capsys):
 
     lines = capsys.readouterr().out.splitlines()
     assert "Days with no data at all: 2" in lines
+    assert not any("event_date" in line for line in lines)
     assert any(line.startswith("Missing days while other events arrived: {") for line in lines)

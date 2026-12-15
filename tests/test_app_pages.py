@@ -389,6 +389,17 @@ def test_results_page_shows_typical_counts_without_a_trailing_decimal():
     assert json.loads(low_days.proto.columns)["typical"]["type_config"]["format"] == "localized"
 
 
+def test_results_page_warns_about_records_whose_date_cant_be_read_only_when_there_are_some():
+    results = pickle.loads(SNAPSHOT.read_bytes())
+
+    assert not any("event_date" in warning.value for warning in render_results(results).warning)
+    page = render_results(results | {"unreadable_dates": {"refund": 6}})
+
+    assert not page.exception
+    assert page.warning[0].value.startswith("No check counts 6 records in the database")
+    assert "refund 6" in page.warning[0].value
+
+
 def test_lasting_drops_say_the_days_compared_are_days_with_data():
     # The check compares each day with the previous days that have data, and the next day with data, so a page
     # that said "previous 7 days" or "next day" would misstate it whenever an event skips a day.

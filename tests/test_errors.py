@@ -8,6 +8,7 @@ from google.auth.exceptions import DefaultCredentialsError
 import bq
 import plan
 import run_duck
+from checks import unreadable_dates_message
 from settings import DEFAULTS
 
 
@@ -274,3 +275,66 @@ def test_has_rows_counts_any_event_tables_row_whatever_its_date(tmp_path):
         assert run_duck.duck.has_rows(con)
         con.sql("DELETE FROM refund")
         assert not run_duck.duck.has_rows(con)
+
+
+def add_dated_refunds(tmp_path, dates: list[str | None]) -> None:
+    """Add a Refund table whose event_date is text, with one row for each date given."""
+    with duckdb.connect(str(tmp_path / "shop.duckdb")) as con:
+        con.sql("CREATE TABLE Refund (event_date VARCHAR)")
+        con.executemany("INSERT INTO Refund VALUES (?)", [(date,) for date in dates])
+
+
+def test_every_way_of_writing_a_day_the_audit_reads_is_counted_on_that_day(tmp_path, monkeypatch):
+    small_shop(tmp_path, monkeypatch, "purchase,tax,column,number,yes,metric,active,event,revenue\n", ("refund",))
+    (tmp_path / "event_fields.csv").write_text(
+        "event_name,field_name,location,type,required,field_role,status,measured_per,used_in\n"
+    )
+    same_day = ["2026-01-05", "2026-01-5", "2026-1-5", "20260105", "20260105.0", " 2026-01-05 ", "2026-01-05 23:59:59"]
+    add_dated_refunds(tmp_path, [*same_day, "2026-01-05T10:30:00Z"])
+
+    results = run_duck.run_all_checks_duckdb()
+
+    daily = results["daily_event_counts"]
+    refunds = daily[daily["event_name"] == "refund"]
+    assert list(zip(refunds["event_date"], refunds["event_count"], strict=True)) == [("20260105", 8)]
+    assert results["unreadable_dates"] == {}
+
+
+def test_records_whose_date_cant_be_read_are_left_out_and_counted_not_dropped_silently(tmp_path, monkeypatch):
+    small_shop(
+        tmp_path, monkeypatch, "purchase,tax,column,number,yes,metric,active,event,revenue\n", ("purchase", "refund")
+    )
+    # Blank, month or day first unclear, days that don't exist, and a timestamp in seconds.
+    add_dated_refunds(tmp_path, ["2026-01-05", None, "", "01/07/2026", "2026-01-99", "2026-02-30", "1767571200"])
+
+    results = run_duck.run_all_checks_duckdb()
+
+    daily = results["daily_event_counts"]
+    refunds = daily[daily["event_name"] == "refund"]
+    assert list(zip(refunds["event_date"], refunds["event_count"], strict=True)) == [("20260105", 1)]
+    assert results["unreadable_dates"] == {"refund": 6}
+
+
+def test_dates_with_no_data_also_say_which_records_have_no_readable_date(tmp_path, monkeypatch):
+    small_shop(
+        tmp_path, monkeypatch, "purchase,tax,column,number,yes,metric,active,event,revenue\n", ("purchase", "refund")
+    )
+    add_dated_refunds(tmp_path, ["01/07/2026"])
+    shop_settings = run_duck.load_settings()
+    monkeypatch.setattr(
+        run_duck, "load_settings", lambda: shop_settings | {"start_date": "20201101", "end_date": "20210131"}
+    )
+
+    with pytest.raises(
+        ValueError, match=r"set the dates in Setup within that\. No check counts 1 record .*: refund 1\."
+    ):
+        run_duck.run_all_checks_duckdb()
+
+
+def test_the_unreadable_dates_message_names_each_event_and_how_many():
+    message = unreadable_dates_message({"refund": 1200, "purchase": 34})
+
+    assert message.startswith(
+        "No check counts 1,234 records in the database, as the event_date isn't a day the audit can read: "
+        "purchase 34, refund 1,200. These events can look lower, or missing, without them."
+    )

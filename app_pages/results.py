@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 
 import last_run
-from checks import check_saved_results, find_days_without_data, split_never_seen
+from checks import check_saved_results, find_days_without_data, split_never_seen, unreadable_dates_message
 from describe import group_consecutive_dates, plural
 from run_checks import DEMO, load_snapshot, run_all_checks
 from settings import SOURCES, check_last_complete_day, load_settings, run_settings
@@ -151,6 +151,9 @@ try:
 except (ValueError, OSError) as error:
     st.error(str(error), icon=":material/error:")
     st.stop()
+# Runs saved before these were counted have none to show.
+if unreadable := results.get("unreadable_dates"):
+    st.warning(unreadable_dates_message(unreadable), icon=":material/event_busy:")
 with st.container(horizontal=True):
     st.metric("Field gaps", f"{len(results['field_gaps']):,}", border=True)
     st.metric("Type mismatch days", f"{len(results['type_mismatches']):,}", border=True)

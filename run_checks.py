@@ -34,6 +34,7 @@ from checks import (
     find_repeated_item_counts,
     find_type_mismatches,
     format_date,
+    unreadable_dates_message,
 )
 from plan import (
     SOURCE_LOCATIONS,
@@ -246,6 +247,7 @@ def audit(settings: dict) -> dict:
         "repeated_item_counts": repeated,
         "item_count_events_checked": checked,
         "not_run": {},
+        "unreadable_dates": {},  # BigQuery picks each record's day by its daily table, so every record has one.
         "daily_event_counts": daily,
         "missing_days": find_missing_days(daily),
         "low_days": find_low_days(daily, min_ratio=settings["low_day_ratio"]),
@@ -268,6 +270,9 @@ def load_snapshot() -> dict:
 
 def print_summary(results: dict) -> None:
     """Print how many problems each check found, for running the audit from the terminal."""
+    # Runs saved before these were counted have none to show.
+    if unreadable := results.get("unreadable_dates"):
+        print(unreadable_dates_message(unreadable))
     print("Planned events never received:", sorted(results["events"]["missing_in_data"]))
     print("Events not in the plan:", sorted(results["events"]["not_in_plan"]))
     print("Deprecated events still firing:", sorted(results["events"]["deprecated_still_firing"]))
