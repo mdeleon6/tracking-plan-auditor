@@ -492,13 +492,69 @@ def test_coverage_drops_skip_days_below_minimum():
             "event_date": ["20210101", "20210102", "20210103", "20210104"],
             "event_name": ["e"] * 4,
             "field_name": ["x"] * 4,
-            "present": [4, 4, 4, 0],
-            "total": [4, 4, 4, 1],
+            "present": [40, 40, 40, 0],
+            "total": [40, 40, 40, 10],
         }
     )
 
     assert len(find_coverage_drops(counts, [("e", "x")])) == 1
-    assert len(find_coverage_drops(counts, [("e", "x")], min_records=2)) == 0
+    assert len(find_coverage_drops(counts, [("e", "x")], min_records=11)) == 0
+
+
+def daily_counts_of(present: list[int], total: int) -> pd.DataFrame:
+    """One field's daily counts, with the same number of records every day."""
+    days = [f"{day:%Y%m%d}" for day in pd.date_range("2026-01-01", periods=len(present))]
+    return pd.DataFrame(
+        {"event_date": days, "event_name": "refund", "field_name": "id", "present": present, "total": total}
+    )
+
+
+@pytest.mark.parametrize("find", [find_coverage_drops, find_coverage_shifts])
+@pytest.mark.parametrize("per_day", [1, 2, 5, 9])
+def test_one_stray_missing_record_of_a_field_that_is_otherwise_always_sent_is_not_flagged(find, per_day):
+    # A field sent on every record so far can still miss one by chance, so one record can't prove a problem.
+    present = [per_day] * 60
+    present[40] -= 1
+
+    assert find(daily_counts_of(present, per_day), [("refund", "id")]).empty
+
+
+@pytest.mark.parametrize("find", [find_coverage_drops, find_coverage_shifts])
+def test_a_quiet_day_missing_two_records_is_not_flagged_when_the_field_often_misses_one(find):
+    # 1 of 9 records is missing every 3rd day, about 4% in all, so 2 of 9 on one of 60 days is ordinary chance,
+    # although most days have every record filled.
+    present = [8 if day % 3 == 0 else 9 for day in range(60)]
+    present[40] = 7
+
+    assert find(daily_counts_of(present, 9), [("refund", "id")]).empty
+
+
+@pytest.mark.parametrize("find", [find_coverage_drops, find_coverage_shifts])
+def test_a_real_outage_on_a_quiet_day_is_still_flagged(find):
+    present = [9] * 60
+    present[40] = 2
+
+    flagged = find(daily_counts_of(present, 9), [("refund", "id")])
+
+    assert list(flagged["event_date"]) == ["20260210"]
+
+
+def test_a_busy_day_is_tested_against_the_median_day():
+    # 462 records can tell 43% from a usual 53%. Every day weighs the same in the median, so the long run of busier,
+    # slightly lower days doesn't move the usual coverage.
+    present, total = [533] * 40 + [5000] * 34 + [199], [1000] * 40 + [10000] * 34 + [462]
+    counts = daily_counts_of(present, 1).assign(total=total)
+
+    assert list(find_coverage_drops(counts, [("refund", "id")])["event_date"]) == ["20260316"]
+
+
+def test_a_three_week_outage_does_not_hide_itself_by_lowering_the_usual_coverage():
+    present = [20] * 90
+    present[30:50] = [8] * 20
+
+    flagged = find_coverage_drops(daily_counts_of(present, 20), [("refund", "id")])
+
+    assert len(flagged) == 20
 
 
 def test_describes_coverage_drops_as_stretches():

@@ -1,7 +1,7 @@
 """The checks themselves: pure functions on data that is already loaded. No BigQuery here."""
 
 import pandas as pd
-from scipy.stats import binom, hypergeom
+from scipy.stats import betabinom, binom, hypergeom
 
 # The columns of the tables the checks return, which the app and ticket descriptions read.
 # Empty tables carry them too, so every run has the same shape.
@@ -129,6 +129,31 @@ def daily_field_coverage(counts: pd.DataFrame, event: str, field: str) -> pd.Dat
     return daily.reset_index(drop=True)
 
 
+# An event with fewer records than this on its median day is quiet: one record moves a day's coverage by over a point.
+QUIET_DAY_RECORDS = 100
+# How many days with data are combined to see how often a quiet event's field is usually sent (see usual_rate).
+USUAL_RATE_DAYS = 14
+
+
+def usual_rate(daily: pd.DataFrame) -> pd.Series:
+    """Return, for each day, how often the field is usually sent, for testing whether that day's drop is chance.
+
+    That is the median day's coverage, except on a quiet event: there, most days have every record filled even when 1
+    in 25 is missing, so the median is 100%, and any missing record looks impossible. Its days are combined in
+    stretches first, and the median stretch is used, so an outage on some days doesn't lower it.
+
+    However many records had the field, the next may still lack it, so the rate is never above what the other days'
+    records can show: with n of them all filled, (n + 1) / (n + 2).
+    """
+    usual = daily["coverage"].median()
+    if daily["total"].median() < QUIET_DAY_RECORDS:
+        days = min(USUAL_RATE_DAYS, len(daily))
+        stretches = daily["present"].rolling(days).sum() / daily["total"].rolling(days).sum()
+        usual = min(usual, stretches.median())
+    others = daily["total"].sum() - daily["total"]
+    return ((others + 1) / (others + 2)).clip(upper=usual)
+
+
 def find_coverage_drops(
     counts: pd.DataFrame,
     fields: list[tuple[str, str]],
@@ -146,7 +171,7 @@ def find_coverage_drops(
         typical = daily["coverage"].median()
         checked = daily[daily["total"] >= min_records]
         tests += len(checked)
-        chance = binom.cdf(checked["present"], checked["total"], typical)
+        chance = binom.cdf(checked["present"], checked["total"], usual_rate(daily)[checked.index])
         low = checked.assign(chance=chance)
         low = low[low["coverage"] < typical - max_drop]
         drops.append(low.assign(event_name=event, field_name=field, typical=typical))
@@ -172,13 +197,17 @@ def find_coverage_shifts(
         present_before = daily["present"].shift(1).rolling(window, min_periods=window).sum()
         total_before = daily["total"].shift(1).rolling(window, min_periods=window).sum()
         daily["before"] = present_before / total_before
+        # The previous days are only a sample of how often the field is sent, so the test allows for how few records
+        # they hold (a beta-binomial test): after 9 filled records out of 9, one missing isn't impossible.
+        daily["filled_before"], daily["blank_before"] = present_before + 1, total_before - present_before + 1
         daily["after"] = daily["coverage"].shift(-1)
         checked = daily[(daily["total"] >= min_records) & daily["before"].notna()]
         tests += len(checked)
-        checked = checked.assign(chance=binom.cdf(checked["present"], checked["total"], checked["before"]))
-        shifts.append(
-            checked[checked["coverage"] < checked["before"] - max_drop].assign(event_name=event, field_name=field)
-        )
+        # Tested only on the days far enough below, as the test is slow on busy events; every day checked is counted.
+        low = checked[checked["coverage"] < checked["before"] - max_drop]
+        chance = betabinom.cdf(low["present"], low["total"], low["filled_before"], low["blank_before"])
+        low = low.assign(chance=chance).drop(columns=["filled_before", "blank_before"])
+        shifts.append(low.assign(event_name=event, field_name=field))
     shifts = pd.concat(shifts, ignore_index=True)
     return shifts[shifts["chance"] < alpha / max(tests, 1)]
 
