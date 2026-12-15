@@ -49,9 +49,7 @@ def keep(results: dict, inputs: str) -> str | None:
             "match."
         )
     except OSError as error:
-        return (
-            f"This run couldn't be saved for next time: {error}. It stays on this page, and drafting a ticket saves it."
-        )
+        return f"This run couldn't be saved for next time: {error}. It stays on this page, and is saved on your next click that can save it."
     return None
 
 
@@ -130,26 +128,7 @@ if notice := st.session_state.pop(NOTICE, None):
     st.warning(notice, icon=":material/warning:")
 
 if "results" not in st.session_state:
-    if st.session_state.get(last_run.LOAD_FAILED):
-        st.warning(
-            "The saved run couldn't be loaded just now, as another tab is saving or a file is busy. Reload in a moment.",
-            icon=":material/warning:",
-        )
-    elif last_run.runs_to_match() and last_run.inputs_fingerprint() is None:
-        # Reused from the page load's check, so this asks BigQuery nothing more.
-        st.warning(
-            "The settings, tracking plan files or data can't be read right now (e.g. BigQuery isn't answering), so the "
-            "saved runs can't be matched to them and none is shown. Reload in a minute, or run the audit to see what's "
-            "wrong.",
-            icon=":material/warning:",
-        )
-    elif last_run.has_saved_runs():
-        st.info(
-            "No saved run was made with the current settings, tracking plan files and data, so none is shown. Run the "
-            "audit to see results."
-        )
-    else:
-        st.info("Run the audit to see results.")
+    last_run.explain_no_run("run the audit", "to see results")
     st.stop()
 
 results = st.session_state["results"]

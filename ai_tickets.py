@@ -41,7 +41,7 @@ A check result only shows what was received. No rows on a day does not prove whe
 
 Only use numbers and dates exactly as they appear in the input. Do not calculate, convert or round any number. Do not work out any date either, such as the day before or after a date you were given, or the days between two dates. If a number or date you would want is missing, say it is missing. Never estimate.
 
-Write every date exactly as the input writes dates: the 3-letter month, the day and the year. Never leave out the year, spell out the month, or write a date any other way. Write a stretch of days as its first and last dates in full, joined by "to", never as a range like a month followed by two days.
+Write every date exactly as the input writes dates: the 3-letter month, the day and the year. Never leave out the year, spell out the month, or write a date any other way. Write a stretch of days as its first and last dates in full, joined by "to", never as a range like a month followed by two days. Never put a bare number straight after a date, where it reads as the last day of a range: say what it counts, like "to 12 purchases" rather than "to 12".
 
 Do not invent queries, code, file names, links or people.
 
@@ -218,7 +218,8 @@ def draft_issues(ticket: str, problem: str) -> list[str]:
             f"These dates are not in the check results, or not written as they write dates: {'; '.join(sorted(dates))}. "
             "Use only dates the check results give, each written in full exactly as they write it, with the 3-letter "
             'month, the day and the year, and a stretch of days as its first and last dates joined by "to". Do not '
-            "work out a date. If a date you need is missing, say it is missing."
+            "work out a date. If a date you need is missing, say it is missing. Follow a number written straight after a "
+            "date with what it counts, so it can't be read as the last day of a range."
         )
     if not find_severity(ticket):
         issues.append(

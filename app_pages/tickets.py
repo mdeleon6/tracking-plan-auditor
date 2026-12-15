@@ -39,7 +39,7 @@ def tidy(ticket: str) -> str:
 
 st.title("Tickets")
 if "results" not in st.session_state:
-    st.info("Run the audit on the Results page first.")
+    last_run.explain_no_run("run the audit on the Results page", "to draft tickets")
     st.stop()
 if run_time := last_run.describe_run_time():
     st.caption(run_time)

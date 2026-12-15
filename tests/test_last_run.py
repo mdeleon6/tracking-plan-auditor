@@ -1221,3 +1221,77 @@ def test_putting_away_a_fully_saved_run_never_brings_back_a_file_a_newer_run_rep
     tab.run()  # The inputs changed, so the tab takes its run off the page.
 
     assert [run["run_id"] for run in saved_runs()] == [newest]
+
+
+def keep_a_run_and_then_load_pages(results: dict) -> None:
+    """Run in a session: keep a run, as Run audit does, noting what failed to save; on each later page load, restore."""
+    import streamlit as st
+
+    import last_run
+
+    if "said" in st.session_state:
+        last_run.restore()
+        return
+    st.session_state["said"] = None
+    try:
+        last_run.remember(results, last_run.inputs_fingerprint(fresh=True))
+    except OSError as error:
+        st.session_state["said"] = str(error)
+
+
+def test_a_run_whose_save_failed_is_saved_on_the_next_page_load_that_can(plan_copy, monkeypatch):
+    # Requirement: a run that couldn't be saved (e.g. another tab held the lock) is saved on the next page load that
+    # can save it, as a new run (taking the drafts of the older run made with its inputs, whose file goes), so a
+    # browser refresh after it never loses the paid run.
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    AppTest.from_function(save_a_run_with_a_draft, args=(results,)).run()
+    older = saved_runs()[0]["run_id"]
+    real_save = last_run.save
+
+    def busy(new_run=False, run=None):
+        raise OSError("another tab is saving")
+
+    monkeypatch.setattr(last_run, "save", busy)
+    page = AppTest.from_function(keep_a_run_and_then_load_pages, args=(results,)).run()
+    assert page.session_state["said"] == "another tab is saving"
+    run_id = page.session_state["run_id"]
+    assert run_id != older
+
+    page = page.run()  # A click while saving still fails.
+    assert [run["run_id"] for run in saved_runs()] == [older]
+
+    monkeypatch.setattr(last_run, "save", real_save)
+    page = page.run()  # The next click, once saving works.
+
+    assert not page.exception
+    assert [(run["run_id"], run["drafts"]) for run in saved_runs()] == [(run_id, {"events_1": "A drafted ticket"})]
+    assert new_session().session_state["run_id"] == run_id
+
+
+def test_a_saved_run_whose_file_was_deleted_to_keep_the_limit_is_saved_again_as_it_is_put_away(plan_copy, monkeypatch):
+    # Requirement: a run a tab still shows, whose file was deleted as the oldest beyond KEEP_RUNS, is saved again as
+    # the tab takes it off the page, so its paid drafts come back when its inputs do.
+    monkeypatch.setattr(last_run, "KEEP_RUNS", 2)
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    AppTest.from_function(save_a_run_with_a_draft, args=(results,)).run()
+    tab = new_session()  # Showing the run, saved with its draft.
+    run_id = tab.session_state["run_id"]
+    template = {key: tab.session_state[key] for key in last_run.KEYS}
+    newer = []
+    for number in range(2):  # Newer runs made with other inputs, as another tab saves them.
+        save_run(template | {"inputs": f"other inputs {number}", "run_id": f"other{number}"})
+        newer.append(last_run.run_file(f"other inputs {number}", f"other{number}"))
+    os.utime(last_run.run_file(template["inputs"], run_id), ns=(0, 0))  # Saved least recently.
+    last_run.prune(newer[1], [])  # As the newest of them was saved: only KEEP_RUNS stay.
+    assert sorted(run["run_id"] for run in saved_runs()) == ["other0", "other1"]
+    calendar = plan_copy / "calendar.csv"
+    original = calendar.read_bytes()
+
+    calendar.write_bytes(original + b"20201010,A made-up holiday,\n")
+    tab = tab.run()  # The inputs changed, so the tab takes its run off the page.
+    calendar.write_bytes(original)  # And put back.
+
+    assert not tab.exception
+    assert "results" not in tab.session_state
+    back = new_session()
+    assert (back.session_state["run_id"], back.session_state["drafts"]) == (run_id, {"events_1": "A drafted ticket"})

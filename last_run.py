@@ -350,7 +350,8 @@ def save(new_run: bool = False, run: MutableMapping | None = None) -> bool:
     its own since it last saved (see add_draft), so a draft a tab only loaded never replaces a newer one another tab
     paid for, and none is lost. They are merged into the run's own dict, so a page already holding it (e.g. Tickets,
     mid-way through listing the problems) shows the other tab's drafts too. A new run takes the drafts saved with
-    older runs made with the same inputs, for the problems it finds too, then deletes those runs (see prune).
+    older runs made with the same inputs, for the problems it finds too, then deletes those runs (see prune). A run this
+    tab never wrote is saved as a new run, whoever saves it, so one whose first save failed still does both.
 
     A run that can't be saved (see can_save) returns False: one made before runs were saved, one with no fingerprint,
     as its inputs couldn't be read or changed while it ran, or one not yet confirmed (see remember).
@@ -360,6 +361,7 @@ def save(new_run: bool = False, run: MutableMapping | None = None) -> bool:
         return True
     if not can_save(run):
         return False
+    new_run = new_run or not run.get(SAVED)
     path = run_file(run["inputs"], run["run_id"])
     # A file of its own for each save, so two tabs saving the same run at once can't write into the same one.
     partial = path.with_name(f"{path.name}.{uuid.uuid4().hex}.new")
@@ -393,8 +395,8 @@ def prune(new: Path, older: list[Path]) -> None:
     Older runs made with the same inputs (older) would never be shown again, as the newest is, and their drafts are in
     it. A newer one, e.g. another tab's run made while this one waited to be confirmed, is kept. Beyond KEEP_RUNS, the
     least recently saved go. Half-written files left by a crash go too: every write holds the lock, so none is in
-    progress. A tab still showing a deleted run saves it again with its next draft. A file that can't be deleted right
-    now is left for the next run.
+    progress. A tab still showing a deleted run saves it again with its next draft, or as it takes it off the page. A
+    file that can't be deleted right now is left for the next run.
     """
     others = [path for path in RUNS.glob("*.pkl") if path != new and path not in older]
     for path in [*RUNS.glob("*.new"), *older]:
@@ -441,10 +443,11 @@ def remember(results: dict, inputs: str | None) -> None:
     load that reads the inputs saves it if they still match (the same check, made later), or drops it if they don't.
 
     Raises OSError when the run can't be saved right now (e.g. another tab holds the lock); it stays current in the
-    session, and saving a draft saves it.
+    session, and the next page load tries again (see restore).
     """
     if st.session_state.get(UNCONFIRMED) and st.session_state.get("inputs") == inputs:
-        confirm()  # Its inputs were just read as this run started, and still match, so it is saved with its drafts.
+        # Its inputs were just read as this run started, and still match, so it is confirmed, and put_away saves it.
+        st.session_state.pop(UNCONFIRMED)
     put_away()  # The run it replaces is saved, or set aside, if anything of it is unsaved.
     st.session_state.update(
         results=results,
@@ -493,9 +496,13 @@ def session_run() -> dict:
 
 
 def unsaved(run: MutableMapping) -> bool:
-    """Whether a run holds anything not on disk: it was never saved, or this tab wrote drafts since it last saved. A
-    fully saved run needs no saving again, which could bring back a file a newer run made with its inputs replaced."""
-    return not run.get(SAVED) or bool(run.get(MINE))
+    """Whether a run with a fingerprint holds anything not on disk: it was never saved, this tab wrote drafts since it
+    last saved, or its file was deleted to keep KEEP_RUNS (see prune) and no run made with its inputs is left. A run
+    whose file a newer run made with the same inputs replaced isn't: that run took its drafts, and saving it again would
+    bring back the file it replaced."""
+    if not run.get(SAVED) or run.get(MINE):
+        return True
+    return not any(RUNS.glob(f"{run['inputs'][:32]}_*.pkl"))
 
 
 def set_aside(run: dict) -> None:
@@ -541,14 +548,6 @@ def save_set_aside(inputs: str) -> None:
             del aside[other]
 
 
-def confirm() -> None:
-    """Save a run kept unconfirmed (see remember), now that its inputs were read and still match. A save that fails
-    leaves it current and unsaved, as after any failed save: drafting a ticket saves it."""
-    if st.session_state.pop(UNCONFIRMED, False):
-        with contextlib.suppress(OSError):
-            save(new_run=True)
-
-
 def restore() -> None:
     """Keep the session's run in step with the settings, plan files and database, before any page shows it.
 
@@ -557,8 +556,8 @@ def restore() -> None:
     loads the run made with the inputs there are now: one this tab set aside, or the newest saved one, so changing
     them back (e.g. switching the source and back) brings a run and its paid drafts back. A saved run comes with the
     drafts of any older run made with them, e.g. one drafted in another tab. An unreadable run file is deleted. A run
-    kept unconfirmed (see remember) is saved once its inputs are read and still match, and runs set aside are saved
-    once they can be.
+    kept unconfirmed (see remember) is saved once its inputs are read and still match; one whose save failed, on the
+    next page load that can save it; and runs set aside, once they can be.
 
     While the inputs can't be read (the run would fail too), a confirmed run can't be checked, so it isn't shown: it is
     set aside if anything of it is unsaved (else its file brings it back), and comes back once they can be read and
@@ -584,7 +583,13 @@ def restore() -> None:
     save_set_aside(inputs)
     if "results" in st.session_state:
         if st.session_state.get("inputs") == inputs:
-            confirm()
+            # Read and still matching, so a run kept unconfirmed is confirmed. Anything of it unsaved (it was just
+            # confirmed, or a save failed, e.g. another tab held the lock) is saved now, so a refresh can't lose it; a
+            # save that fails again is tried on the next page load.
+            st.session_state.pop(UNCONFIRMED, None)
+            if can_save() and unsaved(st.session_state):
+                with contextlib.suppress(OSError):
+                    save()
             return
         # Made with other inputs, or with inputs that couldn't be read when it ran, so it can't be shown as current.
         put_away()
@@ -606,6 +611,36 @@ def restore() -> None:
                 st.session_state.update({MINE: set(), SAVED: True})
     except OSError:
         st.session_state[LOAD_FAILED] = True  # The lock or a file is busy for a moment: the next page load tries again.
+
+
+def explain_no_run(run_the_audit: str, to_do: str) -> None:
+    """Say why a page has no run to show, and what to do: run_the_audit says where to run it (e.g. "run the audit on
+    the Results page"), and to_do what for (e.g. "to draft tickets").
+
+    A saved run that only couldn't be loaded or matched just now isn't reported as missing, so nobody is sent to pay
+    for a run they already have.
+    """
+    run_it = run_the_audit[0].upper() + run_the_audit[1:]
+    if st.session_state.get(LOAD_FAILED):
+        st.warning(
+            "The saved run couldn't be loaded just now, as another tab is saving or a file is busy. Reload in a moment.",
+            icon=":material/warning:",
+        )
+    elif runs_to_match() and inputs_fingerprint() is None:
+        # Reused from the page load's check, so this asks BigQuery nothing more.
+        st.warning(
+            "The settings, tracking plan files or data can't be read right now (e.g. BigQuery isn't answering), so the "
+            f"saved runs can't be matched to them and none is shown. Reload in a minute, or {run_the_audit} to see "
+            "what's wrong.",
+            icon=":material/warning:",
+        )
+    elif has_saved_runs():
+        st.info(
+            "No saved run was made with the current settings, tracking plan files and data, so none is shown. "
+            f"{run_it} {to_do}."
+        )
+    else:
+        st.info(f"{run_it} {to_do}.")
 
 
 def has_saved_runs() -> bool:

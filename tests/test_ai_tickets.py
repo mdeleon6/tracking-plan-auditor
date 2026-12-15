@@ -25,8 +25,9 @@ def test_a_severity_with_anything_after_it_is_not_read(header):
     [
         "Do not work out any date either, such as the day before or after a date you were given",
         "Write every date exactly as the input writes dates",
+        "Never put a bare number straight after a date",
     ],
-    ids=["no worked-out dates", "dates written as the check results write them"],
+    ids=["no worked-out dates", "dates written as the check results write them", "no bare number after a date"],
 )
 def test_claude_is_told_how_to_handle_dates(instruction):
     # Requirement: Claude is told the date rules, so fewer drafts are flagged and sent back as paid corrections. Claude
@@ -193,6 +194,20 @@ def test_a_flagged_draft_is_sent_back_with_what_is_wrong(monkeypatch):
     assert "These numbers are not in the check results: 23." in correction
     assert "These dates are not in the check results, or not written as they write dates: Nov 23, 2020." in correction
     assert "The header has no severity the checks can read." in correction
+
+
+def test_a_count_read_as_the_end_of_a_range_is_sent_back_with_how_to_write_it(monkeypatch):
+    # Requirement: a count straight after a date reads exactly like the last day of a range, so it is flagged; the
+    # correction says to write what the number counts, so the redraft passes instead of being flagged again.
+    flagged = "# purchase has no data\n**Severity:** High\nNo data on 22 of 92 days, Nov 1, 2020 to 22."
+    sent = []
+    monkeypatch.setattr(ai_tickets.anthropic, "Anthropic", lambda: replying_client([flagged, CLEAN], sent))
+
+    assert ai_tickets.draft_ticket(PROBLEM) == CLEAN
+
+    correction = sent[1][2]["content"]
+    assert "not written as they write dates: Nov 1, 2020 to 22." in correction
+    assert "Follow a number written straight after a date with what it counts" in correction
 
 
 def test_a_clean_draft_is_not_sent_back(monkeypatch):

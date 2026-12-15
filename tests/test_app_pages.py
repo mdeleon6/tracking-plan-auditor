@@ -1199,38 +1199,52 @@ def test_a_second_audit_doesnt_start_while_one_is_running(monkeypatch):
     assert page.warning[0].value.startswith("An audit is already running, or settings are being saved, in another tab")
 
 
-def test_results_says_no_saved_run_matches_when_others_are_saved():
-    # Requirement: when runs are saved but none was made with the current inputs, Results says so, not just "run it".
+# Each page that needs a run, with what it says to do when it has none: where to run the audit, and what for.
+NO_RUN_PAGES = pytest.mark.parametrize(
+    ("page_file", "run_it"),
+    [
+        ("results.py", "Run the audit to see results."),
+        ("tickets.py", "Run the audit on the Results page to draft tickets."),
+    ],
+    ids=["results", "tickets"],
+)
+
+
+@NO_RUN_PAGES
+def test_a_page_says_no_saved_run_matches_when_others_are_saved(page_file, run_it):
+    # Requirement: when runs are saved but none was made with the current inputs, the page says so, not just "run it".
     saved_run_file(b"a run made with other inputs")
 
-    page = AppTest.from_file(str(ROOT / "app_pages" / "results.py"), default_timeout=60).run()
+    page = AppTest.from_file(str(ROOT / "app_pages" / page_file), default_timeout=60).run()
 
     assert not page.exception
     assert page.info[0].value == (
-        "No saved run was made with the current settings, tracking plan files and data, so none is shown. Run the "
-        "audit to see results."
+        f"No saved run was made with the current settings, tracking plan files and data, so none is shown. {run_it}"
     )
 
 
-def test_results_says_the_inputs_cant_be_read_rather_than_that_no_saved_run_matches(monkeypatch):
-    # Requirement: when the settings, plan files or data can't be read for now (e.g. BigQuery isn't answering), Results
-    # says so, not that no saved run matches, which would send the user to rerun a paid audit for nothing.
+@NO_RUN_PAGES
+def test_a_page_says_the_inputs_cant_be_read_rather_than_that_no_saved_run_matches(monkeypatch, page_file, run_it):
+    # Requirement: when the settings, plan files or data can't be read for now (e.g. BigQuery isn't answering), the page
+    # says so, not that no saved run matches or none was run, which would send the user to rerun a paid audit for
+    # nothing.
     import last_run
 
     saved_run_file(b"a run that may match once the inputs can be read")
     monkeypatch.setattr(last_run, "inputs_fingerprint", lambda fresh=False: None)
 
-    page = AppTest.from_file(str(ROOT / "app_pages" / "results.py"), default_timeout=60).run()
+    page = AppTest.from_file(str(ROOT / "app_pages" / page_file), default_timeout=60).run()
 
     assert not page.exception
     assert page.warning[0].value.startswith("The settings, tracking plan files or data can't be read right now")
     assert not page.info
 
 
-def test_results_asks_for_a_run_when_none_is_saved():
-    page = AppTest.from_file(str(ROOT / "app_pages" / "results.py"), default_timeout=60).run()
+@NO_RUN_PAGES
+def test_a_page_asks_for_a_run_when_none_is_saved(page_file, run_it):
+    page = AppTest.from_file(str(ROOT / "app_pages" / page_file), default_timeout=60).run()
 
-    assert page.info[0].value == "Run the audit to see results."
+    assert page.info[0].value == run_it
 
 
 def test_saving_settings_never_leaves_half_a_file_for_another_tab_to_read(tmp_path, monkeypatch):
@@ -1415,9 +1429,13 @@ def test_what_keeping_a_run_said_shows_on_the_page_after_a_click_stopped_it(monk
     assert page.warning[0].value.startswith("This run couldn't be saved for next time: another tab is saving.")
 
 
-def test_results_says_a_saved_run_couldnt_be_loaded_for_a_moment_rather_than_that_none_matches(monkeypatch):
+@NO_RUN_PAGES
+def test_a_page_says_a_saved_run_couldnt_be_loaded_for_a_moment_rather_than_that_none_matches(
+    monkeypatch, page_file, run_it
+):
     # Requirement: when the saved run made with the current inputs can't be loaded for a moment (another tab is
-    # saving), Results says so, not that no saved run matches, which would send the user to rerun a paid audit.
+    # saving), the page says so, not that no saved run matches or none was run, which would send the user to rerun a
+    # paid audit.
     import last_run
 
     assert (
@@ -1425,7 +1443,7 @@ def test_results_says_a_saved_run_couldnt_be_loaded_for_a_moment_rather_than_tha
     )
     monkeypatch.setattr(last_run, "LOCK_WAIT_SECONDS", 0.2)
 
-    app = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=60).switch_page("app_pages/results.py")
+    app = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=60).switch_page(f"app_pages/{page_file}")
     with last_run.save_lock():  # Another tab is saving.
         page = app.run()
 
