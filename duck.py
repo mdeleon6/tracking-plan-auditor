@@ -8,12 +8,15 @@ import pandas as pd
 from checks import CO_MISSING_COLUMNS
 
 # The day written at the start of event_date, whether the column is a DATE, a TIMESTAMP, a number like 20260101, or text
-# like 20260101, 2026-01-01 or 2026-1-1, with or without a time after it. Blank when it starts with anything else.
+# like 20260101, 2026-01-01, 2026-1-1 or 2026/01/01, whatever follows it (a time, a time zone, .0), as long as the day's
+# digits end there or run into a time (20260101103000). Blank when it starts with anything else, and in a FLOAT column,
+# which can't hold a number this long exactly: 20260105 is stored as 20260104.
 WRITTEN_DAY = (
-    r"regexp_extract(CAST(event_date AS VARCHAR), '^\s*(\d{4}-\d{1,2}-\d{1,2}|\d{8})(?:\.0)?\s*(?:[ T].*)?$', 1)"
+    r"regexp_extract(CASE typeof(event_date) WHEN 'FLOAT' THEN NULL ELSE CAST(event_date AS VARCHAR) END, "
+    r"'^\s*(\d{4}-\d{1,2}-\d{1,2}|\d{4}/\d{1,2}/\d{1,2}|\d{8})(?:[01]\d[0-5]\d[0-5]\d|2[0-3][0-5]\d[0-5]\d)?(?:\D|$)', 1)"
 )
 # event_date as YYYYMMDD text, or NULL when it isn't a real day the audit can read (blank, 01/05/2026, 2026-02-30).
-DAY = f"strftime(try_strptime({WRITTEN_DAY}, ['%Y-%m-%d', '%Y%m%d']), '%Y%m%d')"
+DAY = f"strftime(try_strptime({WRITTEN_DAY}, ['%Y-%m-%d', '%Y/%m/%d', '%Y%m%d']), '%Y%m%d')"
 
 
 def name(identifier: str) -> str:

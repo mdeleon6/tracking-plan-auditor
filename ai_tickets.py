@@ -13,6 +13,7 @@ import pandas as pd
 import plan
 from checks import check_saved_results, split_low_days
 from describe import (
+    add_unreadable_dates,
     describe_coverage_dips,
     describe_dependency_breaks,
     describe_event_audit,
@@ -283,7 +284,7 @@ def describe_all(results: dict) -> dict[str, list[str]]:
     min_ratio = settings["low_day_ratio"]
     together, separate = split_low_days(results["low_days"], min_events=settings["low_day_min_events"])
     co_missing = with_event_records(results["co_missing"], results["daily_event_counts"])
-    return {
+    problems = {
         "events": describe_event_audit(results["events"], severities, event_uses, period),
         "field_gaps": describe_field_gaps(
             results["field_gaps"],
@@ -348,6 +349,9 @@ def describe_all(results: dict) -> dict[str, list[str]]:
             min_share=settings["repeated_count_share"],
         ),
     }
+    # Runs saved before these were counted have none to add.
+    unreadable = results.get("unreadable_dates", {})
+    return {check: [add_unreadable_dates(text, unreadable) for text in texts] for check, texts in problems.items()}
 
 
 PREFIXES = {

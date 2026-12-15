@@ -389,11 +389,34 @@ def test_results_page_shows_typical_counts_without_a_trailing_decimal():
     assert json.loads(low_days.proto.columns)["typical"]["type_config"]["format"] == "localized"
 
 
-def test_results_page_warns_about_records_whose_date_cant_be_read_only_when_there_are_some():
+@pytest.mark.parametrize("name", ["results", "tickets"])
+def test_pages_show_a_run_whose_coverage_never_dropped(name):
+    # A healthy site has no coverage drops to list, which is a result to show, not an error.
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    for check in ("coverage_drops", "coverage_shifts"):
+        results[check] = results[check].iloc[0:0]
+    page = AppTest.from_file(str(ROOT / "app_pages" / f"{name}.py"), default_timeout=60)
+    page.session_state["results"] = results
+    page = page.run()
+
+    assert not page.exception
+    if name == "tickets":
+        page = page.segmented_control[0].set_value("coverage_dips").run()
+        assert not page.exception
+        assert "0 problems found by this check." in [caption.value for caption in page.caption]
+
+
+@pytest.mark.parametrize("name", ["results", "tickets"])
+def test_pages_warn_about_records_whose_date_cant_be_read_only_when_there_are_some(name):
+    def render(results: dict) -> AppTest:
+        page = AppTest.from_file(str(ROOT / "app_pages" / f"{name}.py"), default_timeout=60)
+        page.session_state["results"] = results
+        return page.run()
+
     results = pickle.loads(SNAPSHOT.read_bytes())
 
-    assert not any("event_date" in warning.value for warning in render_results(results).warning)
-    page = render_results(results | {"unreadable_dates": {"refund": 6}})
+    assert not any("event_date" in warning.value for warning in render(results).warning)
+    page = render(results | {"unreadable_dates": {"refund": 6}})
 
     assert not page.exception
     assert page.warning[0].value.startswith("No check counts 6 records in the database")

@@ -16,6 +16,7 @@ from ai_tickets import (
     find_unsupported_dates,
     find_unsupported_numbers,
 )
+from checks import unreadable_dates_message
 from run_checks import DEMO
 
 LABELS = {
@@ -49,6 +50,9 @@ try:
 except (ValueError, OSError) as error:
     st.error(str(error), icon=":material/error:")
     st.stop()
+# Runs saved before these were counted have none to show.
+if unreadable := st.session_state["results"].get("unreadable_dates"):
+    st.warning(unreadable_dates_message(unreadable), icon=":material/event_busy:")
 check = st.segmented_control("Check", list(LABELS), format_func=LABELS.get, default="events", required=True)
 not_run = st.session_state["results"].get("not_run", {})
 if check in not_run:

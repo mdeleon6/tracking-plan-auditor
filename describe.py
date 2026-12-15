@@ -1,5 +1,8 @@
 """Turn check results into problem descriptions: the text Claude writes tickets from."""
 
+import re
+
+import numpy as np
 import pandas as pd
 
 from checks import find_days_without_data, period_days, split_never_seen
@@ -53,6 +56,24 @@ def format_day_with_holiday(event_date: str, holidays: dict[str, str]) -> str:
     if holiday:
         return f"{format_day(day)} ({holiday})"
     return format_day(day)
+
+
+def add_unreadable_dates(problem: str, unreadable: dict[str, int]) -> str:
+    """Add to a problem description how many records of the events it names were left out, as their event_date can't be
+    read, so a ticket never takes records with a bad date for records that never arrived."""
+    every_event = "Event: all events" in problem
+    left_out = [
+        f"{event} {count}"
+        for event, count in sorted(unreadable.items())
+        if every_event or re.search(rf"(?<!\w){re.escape(event)}(?!\w)", problem)
+    ]
+    if not left_out:
+        return problem
+    return (
+        f"{problem}\nRecords in the database left out of every count above, because their event_date can't be read as a "
+        f"day: {', '.join(left_out)}. These records exist, but the check results do not say which days they belong to, "
+        "or whether they fall in the data period. Without them, these events can look lower than they are, or missing."
+    )
 
 
 def describe_days_without_data(days: set[str], period: str, total_days: int) -> str:
@@ -237,7 +258,9 @@ def describe_coverage_dips(
     """
     gap_keys = set(zip(gaps["event_name"], gaps["field_name"], strict=True))
     flagged = pd.concat([drops[["event_name", "field_name"]], shifts[["event_name", "field_name"]]]).drop_duplicates()
-    flagged = flagged[[key not in gap_keys for key in zip(flagged["event_name"], flagged["field_name"], strict=True)]]
+    described = [key in gap_keys for key in zip(flagged["event_name"], flagged["field_name"], strict=True)]
+    # An array, as pandas reads an empty list as choosing no columns, which failed whenever no coverage had dropped.
+    flagged = flagged[~np.array(described, dtype=bool)]
     problems = []
     for event_name, rows in flagged.groupby("event_name"):
         fields = set(rows["field_name"])

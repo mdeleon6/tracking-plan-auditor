@@ -8,7 +8,9 @@ from google.auth.exceptions import DefaultCredentialsError
 import bq
 import plan
 import run_duck
+from ai_tickets import describe_all
 from checks import unreadable_dates_message
+from describe import add_unreadable_dates
 from settings import DEFAULTS
 
 
@@ -289,14 +291,26 @@ def test_every_way_of_writing_a_day_the_audit_reads_is_counted_on_that_day(tmp_p
     (tmp_path / "event_fields.csv").write_text(
         "event_name,field_name,location,type,required,field_role,status,measured_per,used_in\n"
     )
-    same_day = ["2026-01-05", "2026-01-5", "2026-1-5", "20260105", "20260105.0", " 2026-01-05 ", "2026-01-05 23:59:59"]
-    add_dated_refunds(tmp_path, [*same_day, "2026-01-05T10:30:00Z"])
+    same_day = [
+        "2026-01-05",
+        "2026-01-5",
+        "2026-1-5",
+        "2026/01/05",
+        "2026/1/5",
+        "20260105",
+        "20260105.0",
+        "20260105.00",
+    ]
+    # What follows the day (spaces, a time, a time zone, a stray comma) doesn't change which day it is.
+    same_day += [" 2026-01-05 ", "2026-01-05,", "2026-01-05Z", "2026-01-05+00:00", "2026-01-05\t10:30"]
+    same_day += ["2026-01-05 23:59:59", "2026-01-05T10:30:00Z", "20260105T103000Z", "20260105103000"]
+    add_dated_refunds(tmp_path, same_day)
 
     results = run_duck.run_all_checks_duckdb()
 
     daily = results["daily_event_counts"]
     refunds = daily[daily["event_name"] == "refund"]
-    assert list(zip(refunds["event_date"], refunds["event_count"], strict=True)) == [("20260105", 8)]
+    assert list(zip(refunds["event_date"], refunds["event_count"], strict=True)) == [("20260105", 17)]
     assert results["unreadable_dates"] == {}
 
 
@@ -304,15 +318,64 @@ def test_records_whose_date_cant_be_read_are_left_out_and_counted_not_dropped_si
     small_shop(
         tmp_path, monkeypatch, "purchase,tax,column,number,yes,metric,active,event,revenue\n", ("purchase", "refund")
     )
-    # Blank, month or day first unclear, days that don't exist, and a timestamp in seconds.
-    add_dated_refunds(tmp_path, ["2026-01-05", None, "", "01/07/2026", "2026-01-99", "2026-02-30", "1767571200"])
+    # Blank, month or day first unclear, days that don't exist, a timestamp in seconds, and a day with a digit too many.
+    unclear = [None, "", "01/07/2026", "2026-01-99", "2026-02-30", "1767571200", "2026-01-055"]
+    add_dated_refunds(tmp_path, ["2026-01-05", *unclear])
 
     results = run_duck.run_all_checks_duckdb()
 
     daily = results["daily_event_counts"]
     refunds = daily[daily["event_name"] == "refund"]
     assert list(zip(refunds["event_date"], refunds["event_count"], strict=True)) == [("20260105", 1)]
-    assert results["unreadable_dates"] == {"refund": 6}
+    assert results["unreadable_dates"] == {"refund": 7}
+
+
+def test_dates_in_a_float_column_are_unreadable_as_it_cant_hold_them_exactly(tmp_path):
+    with duckdb.connect(str(tmp_path / "shop.duckdb")) as con:
+        con.sql("CREATE TABLE refund AS SELECT CAST(20260105 AS FLOAT) AS event_date")
+
+        # Read as a number, the stored value is Jan 4: the record would be counted on a day it didn't happen.
+        assert run_duck.duck.unreadable_dates(con) == {"refund": 1}
+
+
+def test_tickets_say_when_an_events_records_were_left_out_for_their_dates(tmp_path, monkeypatch):
+    small_shop(
+        tmp_path,
+        monkeypatch,
+        "purchase,tax,column,number,yes,metric,active,event,revenue\n",
+        ("purchase", "refund", "add_to_cart"),
+    )
+    add_dated_refunds(tmp_path, ["01/07/2026"] * 500)
+
+    problems = describe_all(run_duck.run_all_checks_duckdb())
+
+    # 500 refunds exist, so a ticket saying only that refund never arrived would blame the tracking for a date format.
+    never_received = {text.split("Event: ")[1].splitlines()[0]: text for text in problems["events"]}
+    assert "can't be read as a day: refund 500. These records exist" in never_received["refund"]
+    # add_to_cart really never arrived, so its ticket has nothing to add.
+    assert "can't be read" not in never_received["add_to_cart"]
+    # A day no event arrived could hold any of the records left out.
+    assert "Event: all events" in problems["missing_days"][0]
+    assert "refund 500" in problems["missing_days"][0]
+
+
+@pytest.mark.parametrize(
+    ("problem", "named"),
+    [
+        ("Event: refund", True),
+        ("Affected: purchase, refund.", True),
+        ("Event: all events", True),
+        ("Event: refund_request", False),
+        ("Event: partial_refund", False),
+        ("Event: purchase", False),
+    ],
+)
+def test_the_left_out_records_are_only_added_to_problems_about_their_event(problem, named):
+    described = add_unreadable_dates(problem, {"refund": 6})
+
+    assert described.startswith(problem)
+    assert ("refund 6." in described) is named
+    assert add_unreadable_dates(problem, {}) == problem
 
 
 def test_dates_with_no_data_also_say_which_records_have_no_readable_date(tmp_path, monkeypatch):
