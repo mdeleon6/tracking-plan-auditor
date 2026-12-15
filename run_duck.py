@@ -10,6 +10,7 @@ import duck
 from checks import (
     CO_MISSING_COLUMNS,
     audit_events,
+    events_not_expected,
     find_coverage_drops,
     find_coverage_shifts,
     find_dependency_breaks,
@@ -170,7 +171,7 @@ def run_all_checks_duckdb() -> dict:
         },
         "unreadable_dates": unreadable,
         "daily_event_counts": daily,
-        "missing_days": find_missing_days(daily),
-        "low_days": find_low_days(daily, min_ratio=settings["low_day_ratio"]),
+        "missing_days": find_missing_days(daily, events_not_expected(events)),
+        "low_days": find_low_days(daily, settings["low_day_ratio"], events_not_expected(events)),
         "settings": settings,
     }

@@ -57,7 +57,7 @@ def event_tables(con: duckdb.DuckDBPyConnection) -> list[str]:
     """Return every table in the default schema that has an event_date column, so tables like users are skipped."""
     tables = con.sql(
         "SELECT table_name FROM information_schema.columns "
-        "WHERE column_name = 'event_date' AND table_schema = current_schema() "
+        "WHERE lower(column_name) = 'event_date' AND table_schema = current_schema() "
         "ORDER BY table_name"
     ).df()
     return tables["table_name"].tolist()
@@ -87,8 +87,11 @@ def table_columns(con: duckdb.DuckDBPyConnection) -> set[tuple[str, str]]:
 
 
 def filled(field: str) -> str:
-    """Write the SQL test for a field holding a value: not NULL and not blank text."""
-    return f"NULLIF(TRIM(CAST({name(field)} AS VARCHAR)), '') IS NOT NULL"
+    """Write the SQL test for a field holding a value: not NULL, not blank text, and in a number column not NaN, which
+    is how a failed calculation is stored. NaN in a text column was sent as text, so it counts, as text."""
+    value = f"CAST({name(field)} AS VARCHAR)"
+    not_a_number = f"typeof({name(field)}) IN ('FLOAT', 'DOUBLE') AND {value} IN ('nan', '-nan')"
+    return f"COALESCE(TRIM({value}) != '' AND NOT ({not_a_number}), FALSE)"
 
 
 def data_dates(con: duckdb.DuckDBPyConnection) -> tuple[str, str] | None:
@@ -182,8 +185,8 @@ def value_types(
     """Count, per day, each field's values that arrived as text and as numbers, for (event, field, planned type).
 
     A number column holds only numbers. In a text column, values count as numbers only when the plan
-    expects a number and the text reads as one, so text like "N/A" in a price column is caught, while
-    digits in a text column planned as text, like an order id, stay text.
+    expects a number and the text reads as one, so text like "N/A", "NaN" or "Infinity" in a price column is caught,
+    while digits in a text column planned as text, like an order id, stay text.
     """
     types = column_types(con)
     parts = []
@@ -192,11 +195,12 @@ def value_types(
         if column_type is None:
             continue
         if column_type.startswith(NUMBER_TYPES):
-            number_values, text_values = f"COUNT({name(field)})", "0"
+            number_values, text_values = f"COUNT_IF({filled(field)})", "0"
         elif planned == "number":
-            number_values = (
-                f"COUNT_IF({filled(field)} AND TRY_CAST(TRIM(CAST({name(field)} AS VARCHAR)) AS DOUBLE) IS NOT NULL)"
-            )
+            # isfinite, as DuckDB also reads the words NaN and Infinity as numbers. Text that isn't a number must count
+            # as FALSE, not NULL: on a day with nothing else, COUNT_IF would return NULL and the day would be lost.
+            number = f"TRY_CAST(TRIM(CAST({name(field)} AS VARCHAR)) AS DOUBLE)"
+            number_values = f"COUNT_IF({filled(field)} AND COALESCE(isfinite({number}), FALSE))"
             text_values = f"COUNT_IF({filled(field)}) - {number_values}"
         else:
             number_values, text_values = "0", f"COUNT_IF({filled(field)})"

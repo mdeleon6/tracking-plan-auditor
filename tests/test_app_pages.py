@@ -460,7 +460,10 @@ def test_results_page_says_so_when_a_check_found_nothing():
     assert len(messages) == 9
     assert "Every required field of the events received reached 99% coverage." in messages
     # Events never received have no rows to check, so the all-clear names only the events received.
-    assert "Every event received arrived on every day of the period." in messages
+    assert (
+        "No event had days with no data, leaving out events the tracking plan marks as deprecated or planned."
+        in messages
+    )
     assert "Every value received arrived as the type the tracking plan sets." in messages
 
 

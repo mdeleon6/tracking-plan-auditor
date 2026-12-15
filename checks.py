@@ -1,5 +1,7 @@
 """The checks themselves: pure functions on data that is already loaded. No BigQuery here."""
 
+from collections.abc import Collection
+
 import pandas as pd
 from scipy.stats import betabinom, binom, hypergeom
 
@@ -305,11 +307,18 @@ def find_days_without_data(daily: pd.DataFrame, start_date: str, end_date: str) 
     return period_days(start_date, end_date) - set(daily["event_date"])
 
 
-def find_missing_days(daily: pd.DataFrame) -> dict[str, set[str]]:
-    """Return the dates each event did not appear on, out of the days other events did (see find_days_without_data)."""
+def events_not_expected(plan: pd.DataFrame) -> set[str]:
+    """Return the events the plan lists as deprecated or planned: one being switched off, or not yet live, isn't
+    expected every day, so days without it are no problem. A deprecated event still sent is reported by audit_events."""
+    return set(plan.loc[plan["status"] != "active", "event_name"])
+
+
+def find_missing_days(daily: pd.DataFrame, not_expected: Collection[str] = ()) -> dict[str, set[str]]:
+    """Return the dates each event did not appear on, out of the days other events did (see find_days_without_data),
+    skipping events in not_expected (see events_not_expected)."""
     all_dates = set(daily["event_date"].tolist())
     missing = {}
-    for event_name, rows in daily.groupby("event_name"):
+    for event_name, rows in daily[~daily["event_name"].isin(not_expected)].groupby("event_name"):
         event_dates = set(rows["event_date"].tolist())
         gaps = all_dates - event_dates
         if gaps:
@@ -317,9 +326,10 @@ def find_missing_days(daily: pd.DataFrame) -> dict[str, set[str]]:
     return missing
 
 
-def find_low_days(daily: pd.DataFrame, min_ratio: float = 0.5) -> pd.DataFrame:
-    """Return days where an event was far below its typical count for that weekday."""
-    result = daily.copy()
+def find_low_days(daily: pd.DataFrame, min_ratio: float = 0.5, not_expected: Collection[str] = ()) -> pd.DataFrame:
+    """Return days where an event was far below its typical count for that weekday, skipping events in not_expected
+    (see events_not_expected)."""
+    result = daily[~daily["event_name"].isin(not_expected)].copy()
     dates = pd.to_datetime(result["event_date"], format="%Y%m%d")
     result["weekday"] = dates.dt.day_name()
     result["typical"] = result.groupby(["weekday", "event_name"])["event_count"].transform("median")

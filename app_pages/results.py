@@ -286,7 +286,7 @@ with volume:
     )
     show_table(
         missing,
-        "Every event received arrived on every day of the period.",
+        "No event had days with no data, leaving out events the tracking plan marks as deprecated or planned.",
         alt="Stretches of days with no data, for all events or for each event",
         column_config={
             "From": st.column_config.DateColumn("From", format="MMM D, YYYY"),
@@ -297,7 +297,7 @@ with volume:
     st.subheader("Days far below the usual count")
     show_table(
         with_dates(results["low_days"]),
-        "No day fell far below an event's usual count for that weekday.",
+        "No day fell far below an event's usual count for that weekday, leaving out events the tracking plan marks as deprecated or planned.",
         alt="Days far below the usual count",
         column_order=["event_date", "weekday", "event_name", "event_count", "typical", "ratio"],
         column_config={

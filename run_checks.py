@@ -23,6 +23,7 @@ from checks import (
     audit_events,
     check_has_data,
     covered_dates_hint,
+    events_not_expected,
     find_coverage_drops,
     find_coverage_shifts,
     find_days_without_data,
@@ -249,8 +250,8 @@ def audit(settings: dict) -> dict:
         "not_run": {},
         "unreadable_dates": {},  # BigQuery picks each record's day by its daily table, so every record has one.
         "daily_event_counts": daily,
-        "missing_days": find_missing_days(daily),
-        "low_days": find_low_days(daily, min_ratio=settings["low_day_ratio"]),
+        "missing_days": find_missing_days(daily, events_not_expected(events)),
+        "low_days": find_low_days(daily, settings["low_day_ratio"], events_not_expected(events)),
         "settings": settings,
     }
 

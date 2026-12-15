@@ -110,7 +110,9 @@ def describe_missing_days(
 
     # Each event's own gaps: days no event arrived are described once, for all events.
     own = {event: gaps - no_data for event, gaps in missing.items() if gaps - no_data}
-    complete_events = sorted(set(daily["event_name"]) - set(own))
+    # Counted from the data, as an event that isn't flagged may still have gaps (see events_not_expected).
+    days_seen = daily.groupby("event_name")["event_date"].nunique()
+    complete_events = sorted(days_seen.index[days_seen == daily["event_date"].nunique()])
     every_day = "every day of the period" if not no_data else "every day of the period that had any data"
 
     problems = [describe_days_without_data(no_data, period, total_days)] if no_data else []

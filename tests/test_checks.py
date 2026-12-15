@@ -6,6 +6,7 @@ from checks import (
     audit_events,
     check_has_data,
     daily_field_coverage,
+    events_not_expected,
     find_coverage_drops,
     find_coverage_shifts,
     find_days_without_data,
@@ -297,6 +298,33 @@ def test_groups_consecutive_dates_into_stretches():
         (pd.Timestamp("2020-12-31"), pd.Timestamp("2021-01-01")),
         (pd.Timestamp("2021-01-05"), pd.Timestamp("2021-01-05")),
     ]
+
+
+def test_an_event_the_plan_doesnt_expect_every_day_has_no_missing_or_low_days():
+    days = [f"202601{day:02}" for day in range(1, 29)]
+    rows = [(day, "page_view", 100) for day in days]
+    # Both stop after three weeks, with one far quieter day before that.
+    for event in ("old_click", "purchase"):
+        rows += [(day, event, 5 if day == "20260115" else 100) for day in days[:21]]
+    daily = pd.DataFrame(rows, columns=["event_date", "event_name", "event_count"])
+    plan = pd.DataFrame(
+        {
+            "event_name": ["page_view", "purchase", "old_click", "soon"],
+            "status": ["active", "active", "deprecated", "planned"],
+        }
+    )
+
+    not_expected = events_not_expected(plan)
+    missing = find_missing_days(daily, not_expected)
+    low = find_low_days(daily, not_expected=not_expected)
+    (problem,) = describe_missing_days(missing, daily, {}, {}, "20260101", "20260128")
+
+    assert not_expected == {"old_click", "soon"}
+    # A deprecated event that stops is doing what the plan says; an active one that stops is a problem.
+    assert missing == {"purchase": set(days[21:])}
+    assert list(zip(low["event_name"], low["event_date"], strict=True)) == [("purchase", "20260115")]
+    # old_click isn't flagged, but it has gaps too, so the ticket can't list it as arriving every day.
+    assert "Events with data on every day of the period: page_view." in problem
 
 
 def test_describes_missing_days_with_counts_and_stretches():

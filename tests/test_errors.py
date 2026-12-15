@@ -401,3 +401,15 @@ def test_the_unreadable_dates_message_names_each_event_and_how_many():
         "No check counts 1,234 records in the database, as the event_date isn't a day the audit can read: "
         "purchase 34, refund 1,200. These events can look lower, or missing, without them."
     )
+
+
+def test_a_duckdb_audit_reports_no_missing_days_for_a_deprecated_event_that_stopped(tmp_path, monkeypatch):
+    small_shop(tmp_path, monkeypatch, "", ("purchase",))
+    with (tmp_path / "events.csv").open("a") as plan_file:
+        plan_file.write("refund,ecommerce,Old refund,deprecated,low,\n")
+    add_dated_refunds(tmp_path, ["2026-01-05"])
+
+    results = run_duck.run_all_checks_duckdb()
+
+    assert results["missing_days"] == {}
+    assert results["events"]["deprecated_still_firing"] == {"refund"}
