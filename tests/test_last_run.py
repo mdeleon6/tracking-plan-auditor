@@ -1,11 +1,14 @@
 """Check the last run and its drafts come back after a refresh, and never when they are stale."""
 
+import contextlib
 import os
 import pickle
 import shutil
 from pathlib import Path
 
 import pytest
+from streamlit.runtime.scriptrunner.script_runner import ScriptRunner
+from streamlit.runtime.scriptrunner_utils.script_requests import RerunData
 from streamlit.testing.v1 import AppTest
 
 import last_run
@@ -1453,3 +1456,140 @@ def test_a_draft_whose_save_failed_is_saved_on_the_next_page_load_that_can(plan_
 
     assert not script.exception
     assert saved_runs()[0]["drafts"] == {"events_1": "A paid draft"}
+
+
+class Clicks:
+    """Clicks made while the script is busy: each asks Streamlit to stop the script the next time it uses the page or
+    st.session_state, and start it again, as a real click does."""
+
+    def __init__(self, monkeypatch):
+        self.wait = None  # How many more of those uses pass before the click; None is no click.
+        check = ScriptRunner._maybe_handle_execution_control_request
+
+        def check_for_click(runner):
+            if self.wait is not None:
+                self.wait -= 1
+                if self.wait < 0:
+                    self.wait = None
+                    runner._requests.request_rerun(RerunData())
+            check(runner)
+
+        monkeypatch.setattr(ScriptRunner, "_maybe_handle_execution_control_request", check_for_click)
+
+
+def open_page(name: str) -> AppTest:
+    """Open a page of the whole app, so each run of the script starts with restore, as it does for a user."""
+    page = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=60).run()
+    return page.switch_page(f"app_pages/{name}.py").run()
+
+
+def press(page: AppTest, label: str) -> AppTest:
+    return next(button for button in page.button if button.label == label).click().run()
+
+
+# From the first use of the page or st.session_state after the paid work, to well past the last one that keeps it.
+CLICK_AFTER = pytest.mark.parametrize("uses", [0, 1, 2, 5, 10, 20, 40])
+
+
+@CLICK_AFTER
+def test_a_click_while_the_checks_run_never_loses_the_run_whenever_it_lands(plan_copy, monkeypatch, uses):
+    # Requirement: a finished run was paid for, so it is on the page and on disk whenever the user clicked.
+    import run_checks
+
+    clicks = Clicks(monkeypatch)
+
+    def checks():
+        clicks.wait = uses
+        return pickle.loads(SNAPSHOT.read_bytes())
+
+    monkeypatch.setattr(run_checks, "run_all_checks", checks)
+
+    page = press(open_page("results"), "Run audit")
+
+    assert not page.exception
+    assert "results" in page.session_state
+    assert [run["run_id"] for run in saved_runs()] == [page.session_state["run_id"]]
+
+
+@CLICK_AFTER
+def test_a_click_while_claude_writes_never_loses_the_draft_whenever_it_lands(plan_copy, monkeypatch, uses):
+    # Requirement: a draft is paid for, so it is in the session and on disk whenever the user clicked.
+    import ai_tickets
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    clicks = Clicks(monkeypatch)
+
+    def draft(problem):
+        clicks.wait = uses
+        return "A paid draft"
+
+    monkeypatch.setattr(ai_tickets, "draft_ticket", draft)
+    results = pickle.loads(SNAPSHOT.read_bytes())
+    assert not AppTest.from_function(save_a_run_with_a_draft, args=(results,)).run().exception
+
+    page = press(open_page("tickets"), "Draft ticket")
+
+    assert not page.exception
+    assert "A paid draft" in page.session_state["drafts"].values()
+    assert "A paid draft" in saved_runs()[0]["drafts"].values()
+
+
+@CLICK_AFTER
+def test_a_run_whose_inputs_changed_is_never_saved_even_when_a_click_lands_as_it_is_checked(
+    plan_copy, monkeypatch, uses
+):
+    # Requirement: such a run may mix old and new data, so it must never come back as a run made with either, e.g. once
+    # the old plan file is put back.
+    import run_checks
+
+    clicks = Clicks(monkeypatch)
+    events = plan_copy / "events.csv"
+    original = events.read_bytes()
+
+    def checks():
+        events.write_bytes(original + b"\n")  # Changed outside the app, partway through the run.
+        clicks.wait = uses
+        return pickle.loads(SNAPSHOT.read_bytes())
+
+    monkeypatch.setattr(run_checks, "run_all_checks", checks)
+
+    page = press(open_page("results"), "Run audit")
+    assert not page.exception
+    page.run()
+    events.write_bytes(original)
+
+    assert saved_runs() == []
+    assert "results" not in new_session().session_state
+
+
+def test_drafts_stay_on_the_page_when_the_audit_is_run_again_and_nothing_can_be_saved(plan_copy, monkeypatch):
+    # Requirement: the same problems keep their paid drafts in a new run, with the last_runs folder out of reach too,
+    # and they are saved once it can be written.
+    import run_checks
+
+    @contextlib.contextmanager
+    def out_of_reach():
+        raise OSError("the folder can't be written")
+        yield
+
+    monkeypatch.setattr(run_checks, "run_all_checks", lambda: pickle.loads(SNAPSHOT.read_bytes()))
+    real_lock = last_run.save_lock
+    monkeypatch.setattr(last_run, "save_lock", out_of_reach)
+    page = press(open_page("results"), "Run audit")
+    first_run = page.session_state["run_id"]
+    last_run.add_draft("events_1", "A paid draft", last_run_of(page))
+
+    page = press(page, "Run audit")
+
+    assert page.session_state["run_id"] != first_run
+    assert page.session_state["drafts"] == {"events_1": "A paid draft"}
+
+    monkeypatch.setattr(last_run, "save_lock", real_lock)
+    page.run()
+
+    assert [run["drafts"] for run in saved_runs()] == [{"events_1": "A paid draft"}]
+
+
+def last_run_of(page: AppTest) -> dict:
+    """The page's run as hold_run gives it: a plain dict sharing the session's drafts."""
+    return {key: page.session_state[key] for key in ("drafts", last_run.MINE)}

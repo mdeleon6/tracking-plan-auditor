@@ -891,7 +891,7 @@ def test_a_draft_that_isnt_kept_says_so_and_points_to_its_download(monkeypatch, 
     monkeypatch.setattr(ai_tickets, "draft_ticket", lambda problem: "# A drafted ticket\n**Severity:** High")
     if save == "raises":
 
-        def busy():
+        def busy(run=None):
             raise OSError("another tab is still saving")
 
         monkeypatch.setattr(last_run, "save", busy)
@@ -910,7 +910,7 @@ def test_a_saved_draft_only_shows_next_to_the_problem_it_was_written_for(monkeyp
     import last_run
     from ai_tickets import describe_all
 
-    monkeypatch.setattr(last_run, "save", lambda: True)
+    monkeypatch.setattr(last_run, "save", lambda run=None: True)
     results = pickle.loads(SNAPSHOT.read_bytes())
     first, second = describe_all(results)["events"][:2]
     page = AppTest.from_file(str(ROOT / "app_pages" / "tickets.py"), default_timeout=60)
@@ -939,7 +939,7 @@ def test_a_draft_with_a_date_not_in_the_check_results_is_flagged(monkeypatch):
     monkeypatch.setattr(
         ai_tickets, "draft_ticket", lambda problem: "# A drafted ticket\n**Severity:** High\nDec 8, 2020"
     )
-    monkeypatch.setattr(last_run, "save", lambda: True)
+    monkeypatch.setattr(last_run, "save", lambda run=None: True)
     page = AppTest.from_file(str(ROOT / "app_pages" / "tickets.py"), default_timeout=60)
     page.session_state["results"] = pickle.loads(SNAPSHOT.read_bytes())
     page = page.run()

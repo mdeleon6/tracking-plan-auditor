@@ -13,8 +13,6 @@ from settings import SOURCES, check_last_complete_day, load_settings, run_settin
 
 # The Event shown for days when no event arrived at all.
 NO_EVENTS = "No events at all"
-# What keeping the last run did, shown by the page that follows it: the one it ran in, or the one a click made then.
-NOTICE = "audit_notice"
 
 
 def load_results() -> dict:
@@ -35,12 +33,13 @@ def checks_spinner() -> contextlib.AbstractContextManager:
     return st.spinner(f"Running the checks in {SOURCES[load_settings()['source']]}...")
 
 
-def keep(results: dict, inputs: str) -> str | None:
-    """Keep a finished run (see last_run.remember), returning what to say about how it was kept, or None."""
+def keep(results: dict, inputs: str, incoming: dict) -> str | None:
+    """Keep a finished run in incoming and on disk (see last_run.remember), returning what to say about how it was kept,
+    or None."""
     try:
         # Only the fingerprint taken before the run is the one it was made from: one taken after could include
         # edits made during it.
-        last_run.remember(results, inputs)
+        last_run.remember(results, inputs, incoming)
     except last_run.RunNotKeptError as error:
         return f"This run isn't kept: {error}. Its results are shown below until your next click. Run the audit again."
     except last_run.RunNotConfirmedError as error:
@@ -100,12 +99,14 @@ def run_audit() -> None:
             icon=":material/error:",
         )
         return
+    # Made before the checks run: a click while they do stops this script at its next change to the page or use of
+    # st.session_state, and the paid results would be lost. Keeping them uses neither.
+    incoming = last_run.expect_run(inputs)
     try:
         with checks_spinner():
             results = load_results()
-            # Kept before the spinner closes: a click while the checks run stops this script at its next change to the
-            # page, which the spinner closing is, and the paid results would be lost.
-            st.session_state[NOTICE] = keep(results, inputs)
+            incoming["notice"] = keep(results, inputs, incoming)
+            last_run.take_in()
     except (ValueError, OSError) as error:
         # The last run that worked, and its paid drafts, are kept when it was made with the same settings, plan files
         # and data: a failed run (e.g. a network error) changes nothing. Otherwise the run no longer matches them; it is
@@ -135,7 +136,7 @@ if st.button("Run audit", type="primary", icon=":material/play_arrow:"):
         run_audit()  # The demo's settings and plan are read-only, so nothing can change them during a run.
     else:
         audit_with_inputs_locked()
-if notice := st.session_state.pop(NOTICE, None):
+if notice := st.session_state.pop(last_run.NOTICE, None):
     st.warning(notice, icon=":material/warning:")
 
 if "results" not in st.session_state:

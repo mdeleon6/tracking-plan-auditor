@@ -33,6 +33,11 @@ def percent(share: float, below: float | None = None) -> float:
     )
 
 
+def format_typical(count: float) -> str:
+    """Write a median count in full, however large: a whole number, or halfway between two days' counts."""
+    return f"{count:.1f}".removesuffix(".0")
+
+
 def group_consecutive_dates(dates: set[str]) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
     """Turn a set of YYYYMMDD dates into (first day, last day) stretches."""
     days = sorted(pd.to_datetime(list(dates), format="%Y%m%d"))
@@ -546,7 +551,7 @@ def describe_low_days_by_event(
         ]
         for _, row in rows.sort_values("event_date").iterrows():
             lines.append(
-                f"- {format_day_with_holiday(row['event_date'], holidays)}: {plural(row['event_count'], 'event')}, typical {row['typical']:g}, {percent(row['ratio'], below=min_ratio)}% of typical"
+                f"- {format_day_with_holiday(row['event_date'], holidays)}: {plural(row['event_count'], 'event')}, typical {format_typical(row['typical'])}, {percent(row['ratio'], below=min_ratio)}% of typical"
             )
 
         grouped_days = sorted(together[together["event_name"] == event_name]["event_date"])

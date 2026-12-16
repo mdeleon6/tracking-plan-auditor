@@ -78,16 +78,18 @@ for number, problem in enumerate(problems[check], start=1):
                 "Set the ANTHROPIC_API_KEY environment variable to draft tickets with Claude.", icon=":material/key:"
             )
         elif st.button("Draft ticket", key=f"draft_{key}", icon=":material/edit_note:"):
+            # Taken before Claude is asked, so a click while it writes can't lose the paid draft (see hold_run).
+            run = last_run.hold_run()
             with st.spinner("Claude is drafting the ticket, then correcting any numbers or dates it can't support..."):
                 try:
-                    last_run.add_draft(draft, draft_ticket(problem))
+                    last_run.add_draft(draft, draft_ticket(problem), run)
                 except (RuntimeError, OSError, anthropic.AnthropicError) as error:
                     st.error(f"No ticket drafted: {error}", icon=":material/error:")
                 else:
                     # A draft that isn't kept is still shown below, with its Download button: each warning points
                     # there, since a refresh would lose it.
                     try:
-                        kept = last_run.save()
+                        kept = last_run.save(run=run)
                     except OSError as error:
                         st.warning(
                             f"This draft couldn't be saved for next time: {error}. It stays on this page, and each "

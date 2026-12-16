@@ -376,11 +376,24 @@ def audit_running() -> bool:
         return not held
 
 
-def add_draft(key: str, ticket: str) -> None:
-    """File a draft this tab just wrote under its problem (see draft_key), noting it as this tab's own, so the next save
-    keeps it over the copy on disk (see save)."""
-    st.session_state.setdefault("drafts", {})[key] = ticket
-    st.session_state.setdefault(MINE, set()).add(key)
+def hold_run() -> dict:
+    """Return the session's run as a plain dict sharing its drafts, taken before a paid draft is asked for.
+
+    A click while Claude writes stops the script the next time it reads or writes st.session_state, so a draft filed
+    through it then would be lost. One filed in this dict (see add_draft) is in the session at once, and can be saved
+    (see save) before the script can be stopped.
+    """
+    st.session_state.setdefault("drafts", {})
+    st.session_state.setdefault(MINE, set())
+    return session_run()
+
+
+def add_draft(key: str, ticket: str, run: dict | None = None) -> None:
+    """File a draft this tab just wrote under its problem (see draft_key) in a run (see hold_run; the session's, by
+    default), noting it as this tab's own, so the next save keeps it over the copy on disk (see save)."""
+    run = hold_run() if run is None else run
+    run["drafts"][key] = ticket
+    run[MINE].add(key)
 
 
 def save(new_run: bool = False, run: MutableMapping | None = None) -> bool:
@@ -427,7 +440,9 @@ def save(new_run: bool = False, run: MutableMapping | None = None) -> bool:
         with contextlib.suppress(OSError):
             partial.unlink(missing_ok=True)
         raise  # Each caller says what wasn't kept: the run, or a draft.
-    run[MINE] = set()  # Saved, so the copy on disk now holds this tab's drafts.
+    # Saved, so the copy on disk now holds this tab's drafts. Emptied in place, as the session shares it (see hold_run).
+    if run.get(MINE):
+        run[MINE].clear()
     return True
 
 
@@ -461,10 +476,13 @@ class RunNotConfirmedError(Exception):
     """A run kept on the page but not saved yet, as its inputs couldn't be checked when it ended (see remember)."""
 
 
-# Session keys, none saved with a run: a run waiting to be confirmed (see remember); whether the run has a file of its
+# Session keys, none saved with a run: the run being made, until it is on the page (see expect_run); what keeping it
+# said, shown by the next page; a run waiting to be confirmed (see remember); whether the run has a file of its
 # own, written or loaded by this tab; the drafts this tab wrote since it last saved (see add_draft); runs this tab
 # couldn't save, set aside by their inputs (see put_away); and whether the last page load couldn't load a saved run for
 # a moment (see restore).
+INCOMING = "incoming"
+NOTICE = "audit_notice"
 UNCONFIRMED = "unconfirmed"
 SAVED = "saved"
 MINE = "my_drafts"
@@ -472,8 +490,68 @@ SET_ASIDE = "set_aside"
 LOAD_FAILED = "load_failed"
 
 
-def remember(results: dict, inputs: str | None) -> None:
+def expect_run(inputs: str | None) -> dict:
+    """Put a plain dict in the session for the run about to be made with these inputs, and return it.
+
+    A click while the checks run stops the script the next time it reads or writes st.session_state, so a finished run
+    put there then would be lost. One put in this dict (see remember) is in the session already, and is moved onto the
+    page (see take_in) by this script, or by the next page load when a click stops this one. It starts with the drafts
+    this tab has for the same inputs, so they show next to the problems the new run finds again, even when nothing can
+    be saved.
+    """
+    incoming = {"started": inputs, "drafts": {}, MINE: set()}
+    if inputs is not None:
+        for run in (st.session_state.get(SET_ASIDE, {}).get(inputs), session_run()):
+            if run is not None and run.get("inputs") == inputs:
+                incoming["drafts"].update(run["drafts"])
+                incoming[MINE].update(run.get(MINE, ()))
+    st.session_state[INCOMING] = incoming
+    return incoming
+
+
+def take_in() -> None:
+    """Move a run made since the last page load, if any, from where expect_run left room for it onto the page.
+
+    Every step can be stopped by a click and done again by the next page load: the run leaves INCOMING last.
+    """
+    incoming = st.session_state.get(INCOMING)
+    if incoming is None:
+        return
+    if notice := incoming.get("notice"):
+        st.session_state[NOTICE] = notice
+    if (run := incoming.get("run")) is not None:
+        confirmed = run["inputs"] is not None and not run.get(UNCONFIRMED)
+        if st.session_state.get("run_id") != run["run_id"]:
+            same = incoming["started"] is not None and st.session_state.get("inputs") == incoming["started"]
+            if same:
+                # Its inputs were just read as the new run started, and still match, so it is confirmed.
+                st.session_state.pop(UNCONFIRMED, None)
+            if same and confirmed:
+                drop_from_session()  # The new run replaces it, and has its drafts.
+            else:
+                put_away()  # Saved, or set aside, if anything of it is unsaved.
+        show(run)
+        if confirmed:
+            st.session_state.get(SET_ASIDE, {}).pop(run["inputs"], None)  # The new run has its drafts too.
+    st.session_state.pop(INCOMING)
+
+
+def show(run: dict) -> None:
+    """Put a run on the page. Its results go last: without them a page has no run, so one stopped by a click partway
+    is never taken for a whole run, nor mixed with the one it replaces."""
+    drop_from_session()
+    for key in (*KEYS, UNCONFIRMED, SAVED, MINE):
+        if key in run and key != "results":
+            st.session_state[key] = run[key]
+    st.session_state["results"] = run["results"]
+
+
+def remember(results: dict, inputs: str | None, incoming: dict | None = None) -> None:
     """Keep a new run in the session and on disk, with any drafts already saved for its problems (see save).
+
+    incoming is where expect_run left room for it before the checks ran. Nothing here touches st.session_state then, so
+    a click made while they ran can't stop the script before the run is checked and saved; the caller moves it onto the
+    page (see take_in). Without one, the run is moved there too.
 
     inputs is the fingerprint taken as the run started. A run whose inputs couldn't be fingerprinted, or changed while
     it ran (outside the app: Setup can't save during a run), raises RunNotKeptError saying why. It stays in the session
@@ -487,37 +565,43 @@ def remember(results: dict, inputs: str | None) -> None:
     Raises OSError when the run can't be saved right now (e.g. another tab holds the lock); it stays current in the
     session, and the next page load tries again (see restore).
     """
-    if st.session_state.get(UNCONFIRMED) and st.session_state.get("inputs") == inputs:
-        # Its inputs were just read as this run started, and still match, so it is confirmed, and put_away saves it.
-        st.session_state.pop(UNCONFIRMED)
-    put_away()  # The run it replaces is saved, or set aside, if anything of it is unsaved.
-    st.session_state.update(
-        results=results,
-        drafts={},
+    if incoming is None:
+        try:
+            incoming = expect_run(inputs)
+            remember(results, inputs, incoming)
+        finally:
+            take_in()
+        return
+    run = {
+        "results": results,
+        "drafts": incoming["drafts"],
         # With its time zone, so runs on either side of a clock change still compare in the right order. The demo's
         # run was saved long before, so it gets no run time.
-        ran_at=None if DEMO else datetime.now().astimezone(),
-        inputs=inputs,
-        run_id=uuid.uuid4().hex,
-    )
-    st.session_state.update({MINE: set(), SAVED: False})
-    st.session_state.pop(UNCONFIRMED, None)
+        "ran_at": None if DEMO else datetime.now().astimezone(),
+        "inputs": inputs,
+        "run_id": uuid.uuid4().hex,
+        MINE: incoming[MINE],
+        SAVED: False,
+        UNCONFIRMED: True,  # Until its inputs are read again below, so it is never saved before they are known to match.
+    }
+    incoming["run"] = run
     if inputs is None:
+        del run[UNCONFIRMED]
         raise RunNotKeptError("the settings, tracking plan files or data couldn't be read when it started")
     try:
         ended = read_inputs_fingerprint(fresh=True)
     except (ValueError, OSError) as error:
-        st.session_state[UNCONFIRMED] = True
         raise RunNotConfirmedError(
             f"the settings, tracking plan files or data couldn't be checked as it ended ({error})"
         ) from error
+    del run[UNCONFIRMED]
     if ended != inputs:
-        st.session_state["inputs"] = None
+        run["inputs"] = None
         raise RunNotKeptError(
             "the settings, tracking plan files or data changed while it ran, or can't be read now, so its results may "
             "mix old and new"
         )
-    save(new_run=True)
+    save(new_run=True, run=run)
 
 
 def draft_key(check: str, problem: str) -> str:
@@ -533,8 +617,9 @@ def drop_from_session() -> None:
 
 
 def session_run() -> dict:
-    """Return the session's run with what this tab knows about it: whether it has its own file, and its own drafts."""
-    return {key: st.session_state[key] for key in (*KEYS, SAVED, MINE) if key in st.session_state}
+    """Return the session's run with what this tab knows about it: whether it has its own file, its own drafts, and
+    whether it is still to be confirmed."""
+    return {key: st.session_state[key] for key in (*KEYS, SAVED, MINE, UNCONFIRMED) if key in st.session_state}
 
 
 def unsaved(run: MutableMapping) -> bool:
@@ -610,6 +695,7 @@ def restore() -> None:
     saving), LOAD_FAILED says so, so a page doesn't say none matches.
     """
     st.session_state.pop(LOAD_FAILED, None)
+    take_in()  # A run that finished as a click stopped the page comes first, so it is checked like any other.
     if DEMO:
         return
     if not runs_to_match():
@@ -629,6 +715,14 @@ def restore() -> None:
             # confirmed, or a save failed, e.g. another tab held the lock) is saved now, so a refresh can't lose it; a
             # save that fails again is tried on the next page load.
             st.session_state.pop(UNCONFIRMED, None)
+            # A run set aside with the same inputs (one this run replaced while unconfirmed) has drafts for it too.
+            if (older := st.session_state.get(SET_ASIDE, {}).get(inputs)) is not None:
+                run = hold_run()
+                for key in older["drafts"].keys() - run["drafts"].keys():
+                    run["drafts"][key] = older["drafts"][key]
+                    if key in older.get(MINE, ()):
+                        run[MINE].add(key)
+                st.session_state[SET_ASIDE].pop(inputs, None)
             if can_save() and unsaved(st.session_state):
                 with contextlib.suppress(OSError):
                     save()
@@ -636,12 +730,14 @@ def restore() -> None:
         # Made with other inputs, or with inputs that couldn't be read when it ran, so it can't be shown as current.
         put_away()
     aside = st.session_state.get(SET_ASIDE, {})
-    if (match := aside.pop(inputs, None)) is not None:
+    if (match := aside.get(inputs)) is not None:
         try:
             save(run=match)  # Then loaded from its file below, with the drafts of any other run made with these inputs.
         except OSError:
-            st.session_state.update(match)
+            show(match)
+            aside.pop(inputs)  # Only once it is on the page, so a click that stops this never loses it.
             return
+        aside.pop(inputs)
     if not RUNS.is_dir():
         return
     try:
@@ -649,8 +745,7 @@ def restore() -> None:
         # deleted.
         with save_lock():
             if runs := runs_made_with(inputs):
-                st.session_state.update(runs[-1], drafts=drafts_of(runs))
-                st.session_state.update({MINE: set(), SAVED: True})
+                show(runs[-1] | {"drafts": drafts_of(runs), MINE: set(), SAVED: True})
     except OSError:
         st.session_state[LOAD_FAILED] = True  # The lock or a file is busy for a moment: the next page load tries again.
 

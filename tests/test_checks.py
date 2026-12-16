@@ -1279,3 +1279,15 @@ def test_the_terminal_summary_counts_days_not_rows(capsys):
     print_summary(results)
 
     assert "Low days: 2" in capsys.readouterr().out.splitlines()
+
+
+@pytest.mark.parametrize(
+    ("typical", "shown"), [(54.0, "54"), (60.5, "60.5"), (123456.5, "123456.5"), (1234567.0, "1234567")]
+)
+def test_a_low_day_ticket_gives_the_typical_count_in_full_however_busy_the_event(typical, shown):
+    low = pd.DataFrame([("20260105", "page_view", 3, "Monday", typical, 0.1)], columns=RESULT_COLUMNS["low_days"])
+
+    (problem,) = describe_low_days_by_event(low, low.iloc[:0], {}, {}, {}, {}, "Jan 2026")
+
+    # Claude may only use numbers as the check results give them, so a shortened one here is wrong in the ticket.
+    assert f"3 events, typical {shown}, 10.0% of typical" in problem
