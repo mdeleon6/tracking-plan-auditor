@@ -4,7 +4,7 @@ Catches broken analytics tracking before it reaches dashboards.
 
 **Live demo:** [tracking-plan-auditor.streamlit.app](https://tracking-plan-auditor.streamlit.app/), showing a saved run on the GA4 sample. Clone the repo to audit your own data, or to run it on the sample shop below.
 
-**Status:** In progress. Manual audit complete. Automated checks, AI ticket drafting and a Streamlit app work on GA4 data in BigQuery and on data stored as one table per event in DuckDB.
+**Status:** In progress. Automated checks, AI ticket drafting and a Streamlit app work on GA4 data in BigQuery and on data stored as one table per event in DuckDB. Next: packaging it as an application that runs without a Python setup.
 
 ## The problem
 When tracking is broken, incorrect data can be presented or unnecessary time can be spent on cleaning the data. The breaking of tracking happens silently, unless you are looking into it you may never see the issue. Through experience I have witnessed this myself, where until an audit was done the extent of how broken the tracking was would never have been realized. 
