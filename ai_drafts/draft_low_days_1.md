@@ -1,61 +1,86 @@
-# Low volume in 13 events, including `purchase` and checkout steps, on 7 days from Dec 24, 2020 to Jan 18, 2021
+# 13 events fell below 50% of their typical daily count on 7 days from Nov 1, 2020 to Jan 31, 2021, including `purchase` on 6 of those days
 
-**Event:** multiple events (13)
+**Event:** multiple events
 **Found by:** · **Date found:** · **Severity:** High
 
 ## Description
-On 7 days between Dec 24, 2020 and Jan 18, 2021, at least 5 events each arrived at less than 0.5 of their typical count. The typical count is the median for that weekday. In total, 13 different events were affected.
+An automated check found 7 days where 5 or more events each arrived at less than 50% of their typical count. "Typical" means the median count for that weekday. The data period checked was Nov 1, 2020 to Jan 31, 2021. The 7 days listed fall between Dec 24, 2020 and Jan 18, 2021.
 
-Four of the affected events are rated High in the tracking plan: `purchase`, `add_payment_info`, `add_shipping_info` and `begin_checkout`. `purchase` was below threshold on 6 of the 7 days. `add_payment_info` and `add_shipping_info` were below threshold on all 7 days.
+Across those 7 days, 13 different events were affected. Four of them are rated High in the tracking plan:
+- `add_payment_info`
+- `add_shipping_info`
+- `begin_checkout`
+- `purchase`
 
-The check results only show how many events were received. They do not show whether these drops reflect real lower activity or events that were not recorded. The cause has not been confirmed.
+`add_payment_info`, `add_shipping_info` and `view_item` were below the threshold on all 7 days. `purchase` was below it on 6 of the 7 days.
 
-## Evidence (Dec 24, 2020 – Jan 18, 2021)
-Rule: a day is listed when at least 5 events are each below 0.5 of their typical count (the median for that weekday). The figures below are each event's count as a percentage of its typical count.
+The check results only show how many events were received. They do not show whether the activity really dropped on these days or whether events were sent but not received. Five of the 7 days have a holiday name next to them in the check results. This is a possible, unconfirmed explanation for those days only. Dec 30, 2020 and Jan 4, 2021 are not on the tracking plan's holiday calendar.
 
-**Days below threshold for each event, out of the 7 days listed:**
-- 7 days: add_payment_info, add_shipping_info, view_item
-- 6 days: purchase
-- 5 days: click, user_engagement, view_promotion
-- 3 days: scroll
-- 2 days: page_view
-- 1 day: begin_checkout, select_item, select_promotion, view_search_results
+## Evidence (Nov 1, 2020 – Jan 31, 2021)
+- **Check rule:** A day is listed when 5 or more events are each below 50% of the median count for that weekday.
+- **Totals:** 7 days listed, 13 different events affected.
+- **Days below threshold, out of the 7 days listed:**
+  - 7 days: `add_payment_info`, `add_shipping_info`, `view_item`
+  - 6 days: `purchase`
+  - 5 days: `click`, `user_engagement`, `view_promotion`
+  - 3 days: `scroll`
+  - 2 days: `page_view`
+  - 1 day: `begin_checkout`, `select_item`, `select_promotion`, `view_search_results`
 
-**Each day:**
-- **Dec 24, 2020** (Christmas Eve on the tracking plan's holiday calendar, widely observed): 8 events below threshold. add_payment_info 34.6%, add_shipping_info 32.3%, click 27.3%, page_view 45.3%, purchase 42.6%, user_engagement 43.0%, view_item 46.1%, view_promotion 46.4%.
-- **Dec 25, 2020** (Christmas Day on the calendar, widely observed): 9 events below threshold. add_payment_info 24.9%, add_shipping_info 25.3%, click 46.7%, page_view 37.9%, purchase 21.5%, scroll 37.2%, user_engagement 35.0%, view_item 31.4%, view_promotion 37.7%.
-- **Dec 30, 2020** (not on the calendar): 5 events below threshold. add_payment_info 32.1%, add_shipping_info 37.5%, user_engagement 42.8%, view_item 35.0%, view_promotion 45.7%. `purchase` is not listed for this day.
-- **Dec 31, 2020** (New Year's Eve on the calendar, widely observed): 9 events below threshold. add_payment_info 44.1%, add_shipping_info 43.1%, purchase 46.3%, scroll 41.1%, select_item 39.9%, select_promotion 46.7%, user_engagement 36.5%, view_item 33.3%, view_promotion 39.6%.
-- **Jan 1, 2021** (New Year's Day on the calendar, widely observed): 10 events below threshold. add_payment_info 17.5%, add_shipping_info 20.1%, begin_checkout 42.3%, click 13.3%, purchase 17.7%, scroll 35.4%, user_engagement 34.3%, view_item 28.7%, view_promotion 38.5%, view_search_results 49.7%.
-- **Jan 4, 2021** (not on the calendar): 5 events below threshold. add_payment_info 36.2%, add_shipping_info 28.9%, click 20.0%, purchase 30.2%, view_item 44.8%.
-- **Jan 18, 2021** (Martin Luther King Jr. Day on the calendar, observed in the US only): 5 events below threshold. add_payment_info 31.9%, add_shipping_info 35.5%, click 40.0%, purchase 35.8%, view_item 41.3%.
+**Each listed day, with each affected event's count as a percentage of its typical count:**
+- **Dec 24, 2020** (named in the holiday calendar as Christmas Eve, observed: widely observed). 8 events below threshold:
+  - `add_payment_info` 34.6%, `add_shipping_info` 32.3%, `click` 27.3%, `page_view` 45.3%
+  - `purchase` 42.6%, `user_engagement` 43.0%, `view_item` 46.1%, `view_promotion` 46.4%
+- **Dec 25, 2020** (named in the holiday calendar as Christmas Day, observed: widely observed). 9 events below threshold:
+  - `add_payment_info` 24.9%, `add_shipping_info` 25.3%, `click` 46.7%, `page_view` 37.9%, `purchase` 21.5%
+  - `scroll` 37.2%, `user_engagement` 35.0%, `view_item` 31.4%, `view_promotion` 37.7%
+- **Dec 30, 2020** (not on the holiday calendar). 5 events below threshold:
+  - `add_payment_info` 32.1%, `add_shipping_info` 37.5%, `user_engagement` 42.8%, `view_item` 35.0%, `view_promotion` 45.7%
+- **Dec 31, 2020** (named in the holiday calendar as New Year's Eve, observed: widely observed). 9 events below threshold:
+  - `add_payment_info` 44.1%, `add_shipping_info` 43.1%, `purchase` 46.3%, `scroll` 41.1%, `select_item` 39.9%
+  - `select_promotion` 46.7%, `user_engagement` 36.5%, `view_item` 33.3%, `view_promotion` 39.6%
+- **Jan 1, 2021** (named in the holiday calendar as New Year's Day, observed: widely observed). 10 events below threshold:
+  - `add_payment_info` 17.5%, `add_shipping_info` 20.1%, `begin_checkout` 42.3%, `click` 13.3%, `purchase` 17.7%
+  - `scroll` 35.4%, `user_engagement` 34.3%, `view_item` 28.7%, `view_promotion` 38.5%, `view_search_results` 49.7%
+- **Jan 4, 2021** (not on the holiday calendar). 5 events below threshold:
+  - `add_payment_info` 36.2%, `add_shipping_info` 28.9%, `click` 20.0%, `purchase` 30.2%, `view_item` 44.8%
+- **Jan 18, 2021** (named in the holiday calendar as Martin Luther King Jr. Day, observed: US only). 5 events below threshold:
+  - `add_payment_info` 31.9%, `add_shipping_info` 35.5%, `click` 40.0%, `purchase` 35.8%, `view_item` 41.3%
 
-**Not in the check results:**
-- The actual event counts and the typical counts behind these percentages.
-- Any split by country or platform.
+**Missing from the check results:**
+- The actual event counts and the typical (median) counts behind the percentages.
+- The percentages for events that were not below threshold on each listed day.
+- Any breakdown by country or platform.
+- Any day where fewer than 5 events were below threshold. The check does not list those days.
 
 ## Impact
-According to the tracking plan, `purchase` is used for orders, revenue, conversion rate, and revenue and conversion by country and platform. `add_payment_info`, `add_shipping_info` and `begin_checkout` are used for the checkout funnel and for checkout conversion rate by country and platform.
+**Severity: High.** `purchase` was below 50% of its typical count on 6 of the 7 listed days. The tracking plan says `purchase` feeds orders, revenue and conversion rate, which are key business numbers. Until it is known whether these drops reflect real activity, those numbers cannot be trusted for:
+- Dec 24, 2020
+- Dec 25, 2020
+- Dec 31, 2020
+- Jan 1, 2021
+- Jan 4, 2021
+- Jan 18, 2021
 
-On the listed days, these key numbers cannot be trusted until it is confirmed whether the low counts reflect real activity. The same applies to any total that includes these days. This is why the severity is High. If events were not recorded, orders, revenue and conversion would be understated for those days.
+The checkout funnel and checkout conversion rate by country and platform are also affected:
+- `add_payment_info` and `add_shipping_info` were below threshold on all 7 listed days.
+- `begin_checkout` was below threshold on Jan 1, 2021.
 
-The checkout steps did not always drop together, so funnel conversion rates on these days may also be distorted. For example, on Dec 30, 2020, `add_payment_info` and `add_shipping_info` were below threshold, but `purchase` and `begin_checkout` are not listed. The check results do not show whether this pattern reflects real behavior or missing data.
+On Dec 30, 2020, `purchase` was not listed as below threshold, but `add_payment_info` and `add_shipping_info` were. The checkout funnel for that day may not be reliable either.
 
-Five of the days have a holiday next to them on the tracking plan's calendar. Lower activity on those holidays is a possible explanation, but it is unconfirmed. Dec 30, 2020 and Jan 4, 2021 have no holiday on the calendar, so the check results offer no possible explanation for those two days.
+For the five days with a holiday name, lower activity is a possible, unconfirmed explanation. Jan 18, 2021 is observed in the US only, according to the holiday calendar. If the drop on that day is not limited to US traffic, a holiday would not explain it on its own. The check results do not include a country breakdown to confirm this. Dec 30, 2020 and Jan 4, 2021 have no holiday name, and the check results give no explanation for them.
 
-These problems appear on several days and across many events. That does not show they share a cause.
+These drops appearing together on the same days does not prove they share one cause.
 
 ## Suggested next steps
-- For each of the 7 days, compare `purchase` counts with a record of orders kept outside this tracking data, if one exists. This would show whether the low counts reflect fewer orders or orders that were not tracked.
-- Pull the actual counts and typical counts for each affected event and day. These numbers are not in the check results.
-- Split the affected events by country and platform for each listed day. This would show whether the drops are limited to one segment.
-- For Jan 18, 2021, check whether the drop is concentrated in US traffic. The calendar lists Martin Luther King Jr. Day as observed in the US only.
-- Investigate Dec 30, 2020 and Jan 4, 2021 first, because the calendar has no holiday on those days. Look for tracking changes, releases or outages on or around those dates.
-- Check why the checkout steps dropped by different amounts on the same days. For example, on Dec 30, 2020, `add_payment_info` and `add_shipping_info` were below threshold, but `purchase` and `begin_checkout` are not listed.
+- Compare `purchase` counts on the 6 affected days against a record of orders kept outside this tracking. This would show whether orders really dropped or whether `purchase` events were not received.
+- Investigate Dec 30, 2020 and Jan 4, 2021 first, since neither day is on the holiday calendar.
+- Break down Jan 18, 2021 by country. This would show whether the drop is limited to the US, where the holiday calendar says Martin Luther King Jr. Day is observed.
+- For the holiday-named days, check whether drops of this size happened on the same holidays in other periods, if that data is available.
+- Pull the actual and typical counts behind each percentage so the size of each drop is recorded.
+- Check whether `add_payment_info`, `add_shipping_info` and `purchase` dropped by similar amounts on each day. A gap between funnel steps could point to a problem in one step rather than lower activity overall.
 
 ## Acceptance criteria
-- For each of the 7 days, the low counts are either:
-  - confirmed as real lower activity, with the supporting evidence recorded, or
-  - identified as missing data, with the affected events recovered or the days clearly flagged for anyone reporting orders, revenue, conversion or the checkout funnel.
-- The actual and typical counts for every affected event and day are documented alongside this ticket.
-- Dec 30, 2020 and Jan 4, 2021 each have a confirmed explanation.
+- Each of the 7 listed days is marked as either a confirmed real drop in activity or a confirmed data collection problem, with the evidence recorded.
+- If any day is confirmed as a data collection problem, the missing events are recovered. If they cannot be recovered, that day is flagged in reports of orders, revenue, conversion rate and the checkout funnel.
+- The actual and typical counts for every affected event on every listed day are recorded in this ticket.

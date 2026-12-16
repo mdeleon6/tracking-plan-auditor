@@ -1,56 +1,42 @@
-# `select_item` fired more often than `view_item_list` on 70 days from Nov 23, 2020 to Jan 31, 2021
+# select_item fired 31007 times but its required event view_item_list fired 22 times on 70 days from Nov 23, 2020 to Jan 31, 2021
 
 **Event:** select_item (requires view_item_list)
-**Found by:** · **Date found:** · **Severity:** Medium
+**Found by:** · **Date found:**
+**Severity:** Medium
 
 ## Description
-An item can only be selected from a list that was shown. So `select_item` should not fire much more often than `view_item_list`. On 70 days between Nov 23, 2020 and Jan 31, 2021, `select_item` fired far more often than `view_item_list`, by more than chance allows.
+In the tracking plan, `select_item` depends on `view_item_list`. A user can only select an item from a list that was shown, so `view_item_list` should be recorded at least as often as `select_item`.
 
-On the flagged days, `select_item` fired 31007 times, while `view_item_list` fired only 22 times.
+The automated event dependencies check flags a day when `select_item` fires more often than `view_item_list` by more than chance allows. It uses a binomial test, corrected for the number of days checked. The check covered every day with data from Nov 1, 2020 to Jan 31, 2021. It flagged 70 days, with the first on Nov 23, 2020 and the last on Jan 31, 2021. Days not flagged had no break.
 
-The check results do not show which event is wrong. Either `view_item_list` is being under-received, or `select_item` is being over-received, or both. The cause is not confirmed.
+On the flagged days, `select_item` was recorded 31007 times and `view_item_list` 22 times. The check results do not explain why. They also cannot tell whether the list views did not happen or happened but were not received.
 
-## Evidence (Nov 1, 2020 – Jan 31, 2021)
-- **Check:** event dependencies. A day is flagged when an event fires more often that day than the event it requires, by more than chance allows, given how the two events usually compare. The check uses a binomial test, corrected for the number of days checked.
-- **Days checked:** every day in the period. Days not listed had no break.
-- **Days flagged:** 70, from Nov 23, 2020 to Jan 31, 2021.
-- **On the flagged days:**
-  - `select_item` fired 31007 times.
-  - `view_item_list` fired 22 times.
-  - `select_item` fired 1409.4 times as often as `view_item_list`.
-- **Across the whole period:**
-  - `select_item` fired 31007 times. This is the same figure as on the flagged days.
-  - `view_item_list` fired 71 times.
-- **Missing from the check results:**
-  - Daily counts for each event.
-  - The list of individual flagged dates.
-  - The usual ratio between the two events that the test compares against.
+## Evidence (Nov 1, 2020 to Jan 31, 2021)
+- Flagged days: 70, from Nov 23, 2020 to Jan 31, 2021. The check results do not list each flagged day, so it is not known whether every day in that stretch was flagged.
+- On the flagged days, `select_item` fired 31007 times and `view_item_list` fired 22 times.
+- On the flagged days, `select_item` fired 1409.4 times as often as `view_item_list`.
+- Over the whole data period, `select_item` fired 31007 times and `view_item_list` fired 71 times. This is the same `select_item` count as on the flagged days. Only 22 of the 71 `view_item_list` events fell on flagged days.
+- Daily counts for either event are not in the check results.
+- Source: automated event dependencies check (binomial test, corrected for the number of days checked).
 
 ## Impact
-According to the tracking plan, these two events feed the following reporting:
-- `select_item`: product list click-through rate and item selection reporting.
-- `view_item_list`: product list views and the list-to-product funnel step.
+The tracking plan lists these uses for the two events:
+- **`select_item`:** product list click-through rate and item selection reporting.
+- **`view_item_list`:** product list views and the list-to-product funnel step.
 
-With the counts above, none of these can be trusted for the flagged days:
-- Product list click-through rate would compare 31007 selections against 22 list views.
-- Product list views and the list-to-product funnel step cannot be relied on, because we do not know whether the `view_item_list` count is complete.
+On the flagged days, product list views will be far lower than the item selections that depend on them. Any product list click-through rate or list-to-product funnel step that compares these two events will not be meaningful on those days. This also applies to any comparison of those days with days that were not flagged.
 
-Severity is **Medium** for two reasons:
-- The affected metrics are product list and item selection reporting and one funnel step.
-- According to the tracking plan, no key business number depends on these events. That includes revenue, orders, units sold and overall conversion rate.
+The `select_item` count alone should not be treated as complete or correct either. The check only shows that the two events disagree. It does not show which one is wrong.
 
-If it turns out that a key number such as overall conversion is built from either event, the severity should be raised to High.
+Severity is Medium. Product list reporting and one funnel step are affected. According to the tracking plan, neither event feeds revenue, orders, units sold or an overall conversion rate. If the list-to-product funnel step does feed an overall conversion rate, this rating should be reconsidered.
 
 ## Suggested next steps
-- **Find out which event is wrong.** Check whether `view_item_list` is being sent whenever a product list is shown, and whether `select_item` fires only when an item is selected from a list.
-- **Get the missing detail.** Request daily counts of both events for the whole period, so the start of the break can be pinned down. The check results only say that flagged days run from Nov 23, 2020.
-- **Look into possible, unconfirmed causes:**
-  - `view_item_list` is not being sent on some lists or pages.
-  - `select_item` is being sent from places that do not show a list.
-  - `select_item` is firing more than once per selection.
-- **Review dependent reporting.** Find any report or dashboard that uses product list click-through rate, product list views or the list-to-product funnel step for Nov 23, 2020 to Jan 31, 2021, and mark it as unreliable for that period.
+- Get the daily counts of `select_item` and `view_item_list` from Nov 1, 2020 to Jan 31, 2021, plus the full list of flagged days. These are needed to see exactly when the two events stopped matching.
+- Confirm on which pages or list types `view_item_list` is meant to fire. Then check whether it is being sent on each of them. One possible, unconfirmed explanation is that `view_item_list` stopped being sent on some or all lists.
+- Check whether `select_item` fires from places that do not show a list, or fires more than once per selection. This is another possible, unconfirmed explanation.
+- Ask the tracking plan owner whether the list-to-product funnel step feeds any overall conversion rate, so the severity can be confirmed.
+- Tell owners of product list click-through and list-to-product funnel reporting that the flagged days are affected.
 
 ## Acceptance criteria
-- Rerunning the event dependency check over the same period, or over new data after a fix, flags no days for `select_item` against `view_item_list`.
-- The cause is identified and written on this ticket, including which event was wrong.
-- Reporting that uses these events either excludes the flagged days or is corrected once the affected data is fixed.
+- After a fix, the event dependencies check flags no days where `select_item` fires more often than `view_item_list`.
+- The cause of the mismatch is identified and written down. Any affected reports clearly mark the days from Nov 23, 2020 to Jan 31, 2021 as unreliable for `select_item` and `view_item_list` comparisons, unless the data is corrected.

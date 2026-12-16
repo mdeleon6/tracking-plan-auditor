@@ -1,19 +1,38 @@
 # `view_item_list` has no data on 59 of 92 days from Nov 1, 2020 to Jan 31, 2021
 
 **Event:** view_item_list
-**Found by:** · **Date found:** · **Severity:** High
+**Found by:** · **Date found:**
+**Severity:** High
 
 ## Description
-The `view_item_list` event records when a user sees a list of products. According to the tracking plan, it feeds product list view reporting and the list-to-product step of the funnel.
+The `view_item_list` event, which records when someone views a list of products, has no rows on 59 of the 92 days from Nov 1, 2020 to Jan 31, 2021. At least one other event was received on every one of those 59 days, so data was arriving for other events while none arrived for this one.
 
-An automated check flags any day in the data period when an event has no rows. From Nov 1, 2020 to Jan 31, 2021 (92 days), `view_item_list` has no rows on 59 days. Only 71 events were received across the 33 days that do have data. At least one other event was received on each of the 59 empty days, so these are not days when no data arrived at all.
+On the 33 days that do have data, only 71 `view_item_list` events were received in total. The check results do not include daily counts, and they do not include counts for other events to compare against. So it is not known whether the days with data are complete.
 
-The check results only show what was received. They cannot tell us whether users saw product lists on the empty days and the events were not recorded, or whether no product lists were viewed. The cause has not been confirmed.
+The gaps appear on and off from Nov 12, 2020, and the longest stretch with no data runs from Dec 13, 2020 to Jan 2, 2021. Two related events, `add_to_cart` and `select_item`, also have no data on some of the same days. This overlap does not prove that the three gaps have the same cause.
 
-## Evidence (Nov 1, 2020 – Jan 31, 2021)
-- Days with no `view_item_list` data: 59 of 92.
-- Total `view_item_list` events received on the 33 days with data: 71.
-- Dates with no data:
+The check results show only what was received. They do not show whether people viewed product lists on the days with no rows, or whether views happened but were not recorded.
+
+## Evidence (Nov 1, 2020 to Jan 31, 2021)
+- **Check:** automated missing-days check. An event is flagged for any day in the data period when it has no rows while other events arrived.
+- **Overall:** 59 of 92 days have no `view_item_list` data. 71 events were received on the 33 days with data.
+- **Other events:** at least one other event was received on every day with no `view_item_list` data. These events have data on every day of the period: `add_payment_info`, `add_shipping_info`, `begin_checkout`, `click`, `first_visit`, `page_view`, `purchase`, `scroll`, `select_promotion`, `session_start`, `user_engagement`, `view_item`, `view_promotion`, `view_search_results`.
+- **Dates with `view_item_list` data:**
+  - Nov 1, 2020 to Nov 11, 2020
+  - Nov 15, 2020
+  - Nov 18, 2020
+  - Nov 20, 2020 to Nov 23, 2020
+  - Nov 26, 2020 to Nov 28, 2020
+  - Nov 30, 2020 to Dec 1, 2020
+  - Dec 4, 2020
+  - Dec 7, 2020
+  - Dec 10, 2020 to Dec 12, 2020
+  - Jan 3, 2021
+  - Jan 9, 2021 to Jan 10, 2021
+  - Jan 16, 2021
+  - Jan 23, 2021
+  - Jan 28, 2021
+- **Dates with no `view_item_list` data:**
   - Nov 12, 2020 to Nov 14, 2020
   - Nov 16, 2020 to Nov 17, 2020
   - Nov 19, 2020
@@ -28,34 +47,38 @@ The check results only show what was received. They cannot tell us whether users
   - Jan 17, 2021 to Jan 22, 2021
   - Jan 24, 2021 to Jan 27, 2021
   - Jan 29, 2021 to Jan 31, 2021
-- The first date with no data in the check results is Nov 12, 2020.
-- At least one other event was received on every one of these dates.
-- These events have data on every day of the period: add_payment_info, add_shipping_info, begin_checkout, click, first_visit, page_view, purchase, scroll, select_promotion, session_start, user_engagement, view_item, view_promotion, view_search_results.
-- Two other events also have empty days that overlap with `view_item_list`:
-  - **add_to_cart:** no data on Nov 12, 2020 to Nov 14, 2020 and on Nov 24, 2020. These are 4 of the `view_item_list` empty days. Across the whole period, add_to_cart has no data on 18 days. The check results do not list its other empty dates.
-  - **select_item:** no data on Nov 12, 2020 to Nov 14, 2020, Nov 16, 2020 to Nov 17, 2020, and Nov 19, 2020. These are 6 of the `view_item_list` empty days. Across the whole period, select_item has no data on 22 days. The check results do not list its other empty dates.
-- These events having empty days on the same dates does not prove they share a cause.
+- **`add_to_cart`:**
+  - It has no data on 4 of the same days: Nov 12, 2020 to Nov 14, 2020, and Nov 24, 2020.
+  - Across the whole period, it has no data on 18 days when other events arrived.
+  - The check results do not list its other missing days.
+- **`select_item`:**
+  - It has no data on 6 of the same days: Nov 12, 2020 to Nov 14, 2020; Nov 16, 2020 to Nov 17, 2020; and Nov 19, 2020.
+  - Across the whole period, it has no data on 22 days when other events arrived.
+  - The check results do not list its other missing days.
 
 ## Impact
-The tracking plan uses `view_item_list` for product list views and for the list-to-product funnel step.
+The tracking plan sets the severity to High. According to the tracking plan, this event is used for:
+- product list views
+- the list-to-product funnel step
 
-- **Empty days:** Product list views and the list-to-product step cannot be reported for the 59 empty days.
-- **Days with data:** Receiving rows on the other 33 days does not show that those days are complete. No expected daily volume is included in the check results, so the 71 events received cannot be compared with anything.
-- **Trends:** Any trend, total or conversion rate built on this event over this period is unreliable.
+With no data on 59 of 92 days, the following cannot be trusted for this period:
+- product list view counts
+- any conversion rate through the list-to-product funnel step
 
-The severity is High, as set by the tracking plan. This rating fits because the list-to-product funnel step is a conversion rate, and that rate cannot be trusted for this period.
+Any trend over time will also be misleading. Days with no rows could look like days when nobody viewed a product list. The check results cannot tell those two situations apart.
 
-The check results do not say which other events, if any, make up the list-to-product funnel step. If select_item or add_to_cart is part of that step, it would also be affected on the overlapping days. This is possible but has not been confirmed.
+The days that do have data should not be treated as complete either. The check results show only that rows arrived on those days, not that every view was recorded.
+
+`select_item` and `add_to_cart` also have missing days, some of which overlap with this event. Any analysis that uses these events together may be affected further.
 
 ## Suggested next steps
-- **Expected behavior:** Confirm whether `view_item_list` should be sent on every day that users can see a product list. Find out whether product lists were available on the empty dates.
-- **Tracking setup:** Review the event's tracking setup from Nov 12, 2020 onward. Check whether anything changed around the start of the gaps or on the dates where data comes and goes.
-- **Expected volume:** Get an expected daily volume for `view_item_list`, which is missing from the check results. Use it to judge whether the 71 events on the 33 days with data are complete.
-- **Re-pull:** Check whether data for the empty dates can be re-pulled or recovered.
-- **Funnel definition:** Confirm which events make up the list-to-product funnel step, so it is clear whether select_item or add_to_cart gaps also affect it.
-- **Other events:** List all empty dates for add_to_cart (18 days) and select_item (22 days), since the check results do not give them all. Investigate each event on its own rather than assuming one cause.
+- Confirm whether `view_item_list` is expected to be sent every time a product list is shown. If it is expected only on certain pages or lists, document which ones.
+- Check release and tracking change history for this event, starting from Nov 12, 2020. This is the first day with no data. Look for any changes that line up with the days data stopped and restarted.
+- Find out whether the events were never sent from the site, or were sent but lost or delayed before reaching the data. If they can be recovered, re-pull the affected days and check whether rows appear.
+- Get the full lists of missing days for `add_to_cart` and `select_item`. Investigate them as separate issues unless a shared cause is confirmed.
+- Pause use of the list-to-product funnel step and product list view reporting for this period until the gaps are explained.
 
 ## Acceptance criteria
-- `view_item_list` has rows on every day that users can view product lists, or each empty day is confirmed as having no product list views.
-- The missing-days check no longer flags `view_item_list` for days when product lists were available.
-- Until this is resolved, any report or analysis of product list views or the list-to-product funnel step for Nov 1, 2020 to Jan 31, 2021 clearly flags the 59 empty days and does not treat the days with data as complete.
+- `view_item_list` has rows on every day of the period on which other events arrived. Alternatively, each remaining day with no rows has a documented and confirmed explanation.
+- The cause of the missing days is confirmed and recorded on this ticket.
+- Anyone using the list-to-product funnel step or product list views for Nov 1, 2020 to Jan 31, 2021 is told which days are affected.

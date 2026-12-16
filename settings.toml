@@ -1,20 +1,27 @@
-# Where the auditor reads data from. Change these to point at another GA4 export.
-billing_project = "tracking-auditor-513612"
-table = "bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_*"
-start_date = "20201101"
-end_date = "20210131"
-
-# Days with fewer records than this are skipped by the daily coverage check.
-min_records_per_day = 1
-
-# Folder holding the tracking plan CSVs, relative to this file.
-plan_dir = "tracking_plan"
-
 # Where the data lives: "bigquery" (GA4's single shared table) or "duckdb" (one table per event).
 source = "bigquery"
 
-# DuckDB file to audit when source is "duckdb", relative to this file.
+# BigQuery: the GA4 export to audit, the project billed for the queries, the tracking plan folder (relative to this
+# file) and the days to audit.
+billing_project = "tracking-auditor-513612"
+table = "bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_*"
+bigquery_plan_dir = "tracking_plan"
+bigquery_start_date = "20201101"
+bigquery_end_date = "20210131"
+
+# DuckDB: the database file to audit, the tracking plan folder (both relative to this file) and the days to audit.
 database = "samples/shop.duckdb"
+duckdb_plan_dir = "samples/shop_plan"
+duckdb_start_date = "20260101"
+duckdb_end_date = "20260331"
+
+# The last day whose data is fully listed, as days before today: 1 is yesterday, and at most 365. The end dates must
+# be on or before it, so a day whose data is still loading isn't reported as missing data. GA4 can update a day's
+# table for up to 3 days (72 hours) after it ends, so its last fully listed day is 4 days before today.
+last_complete_days_ago = 4
+
+# Days with fewer records than this are skipped by the daily coverage check.
+min_records_per_day = 1
 
 # Check thresholds. Shares are fractions (0.99 = 99%).
 # Required fields must be present on at least this share of their events or products.
@@ -23,7 +30,7 @@ min_coverage = 0.99
 # A day's coverage must fall at least this far below normal to be flagged (0.1 = 10 points).
 max_drop = 0.1
 
-# Days of history each day is compared with when looking for lasting drops.
+# Days with data before each day that it is compared with when looking for lasting drops.
 shift_window_days = 7
 
 # Chance level for the statistical tests: lower means fewer flags, so only stronger evidence is flagged.

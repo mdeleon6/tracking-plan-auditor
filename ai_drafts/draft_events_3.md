@@ -1,30 +1,35 @@
-# `remove_from_cart` was never received from Nov 1, 2020 to Jan 31, 2021
+# `remove_from_cart` has 0 rows from Nov 1, 2020 to Jan 31, 2021, though the tracking plan lists it as active
 
 **Event:** remove_from_cart
-**Found by:** · **Date found:** · **Severity:** Low
+**Found by:**
+**Date found:**
+**Severity:** Low
 
 ## Description
-The tracking plan lists `remove_from_cart` as an active event, but no rows for it were received at any point from Nov 1, 2020 to Jan 31, 2021. The automated planned-events check flagged it. That check flags any event the tracking plan marks as active that never appears in the data.
+The tracking plan lists `remove_from_cart` as an active event, but the check results show 0 rows of it from Nov 1, 2020 to Jan 31, 2021. An automated check flagged this. The check compares the events marked active in the tracking plan with the events that appear in the data.
 
-The check results do not say why the event is absent. Zero rows shows only that nothing was received. It does not show whether shoppers removed items from their carts during this period.
+The check results only show what was received. They do not show whether customers removed items from their carts during this period. They also do not show whether the event was never set up, was set up but not sent, or was sent but not received. The cause is not known.
 
-## Evidence (Nov 1, 2020 – Jan 31, 2021)
-- Rows received for `remove_from_cart` in the whole period: 0.
-- Tracking plan status for `remove_from_cart`: active.
-- Tracking plan use for `remove_from_cart`: cart removal reporting.
-- Source: automated planned-events check.
+## Evidence (Nov 1, 2020 to Jan 31, 2021)
+- Check: planned events. It flags an event when the tracking plan lists it as active and it never appears in the data.
+- Rows received for `remove_from_cart` from Nov 1, 2020 to Jan 31, 2021: 0.
+- The tracking plan marks the event as active.
+- The tracking plan says the event is used in cart removal reporting.
+- The check results do not include daily counts, so there is nothing showing whether the event was ever received before Nov 1, 2020 or after Jan 31, 2021.
 
 ## Impact
-Cart removal reporting has no data for this period. Any view of cart removals for Nov 1, 2020 to Jan 31, 2021 will be empty or show zero. Nobody can tell from the data whether that reflects real shopper behavior or a tracking gap.
+Cart removal reporting has no `remove_from_cart` data for any day from Nov 1, 2020 to Jan 31, 2021. Any cart removal figures for this period will show zero or will be blank. That result reflects what was received, and it may not reflect what customers actually did.
 
-Severity is Low because the tracking plan sets it to Low. According to the plan, the event is used only in cart removal reporting. The check results do not show any key business number, such as revenue, orders, units sold or conversion rates, that depends on this event.
+The tracking plan sets the severity to Low, so this ticket uses Low. The tracking plan does not list any key business number, such as revenue, orders, units sold or conversion rates, as depending on this event. However, the check results do not say whether anyone acts on cart removal reporting. If people do use it, this whole report is empty for the period, which may justify a higher rating. A next step below asks for that review.
 
 ## Suggested next steps
-- Confirm whether `remove_from_cart` was ever built and released, or whether it is listed as active in the tracking plan before being implemented.
-- Confirm whether the site or app lets shoppers remove items from their cart. This will show whether the event should be expected at all.
-- Find out who uses cart removal reporting and whether the missing period affects any decisions they make.
-- If cart removal reporting turns out to feed any key business number, ask the tracking plan owner to review the Low rating.
+- Confirm with the owners of the tracking setup whether `remove_from_cart` was ever set up to send, and whether it was meant to be live from Nov 1, 2020 to Jan 31, 2021.
+- Find out whether `remove_from_cart` appears in the data at any time outside Nov 1, 2020 to Jan 31, 2021. This is not covered by the check results.
+- Confirm with the owners of cart removal reporting whether anyone uses that report for decisions, and whether it currently shows empty or zero values for this period.
+- Ask the tracking plan owner to review the Low rating, given that cart removal reporting has no data for the full period.
+- If the event is not meant to be sent, update the tracking plan so it is no longer listed as active.
 
 ## Acceptance criteria
-- `remove_from_cart` events are received whenever a shopper removes an item from their cart. Alternatively, the tracking plan is updated to mark the event as not active if it is not meant to be sent.
-- Cart removal reporting notes that no `remove_from_cart` data exists for Nov 1, 2020 to Jan 31, 2021. Zero rows for this period should not be read as zero cart removals.
+- Either `remove_from_cart` rows are received in the data while the tracking plan lists the event as active, or the tracking plan is updated so the event is no longer listed as active.
+- The owners of cart removal reporting know that no `remove_from_cart` rows were received from Nov 1, 2020 to Jan 31, 2021, and figures for that period are marked as having no data, not as zero removals.
+- The tracking plan owner has confirmed or changed the severity rating.

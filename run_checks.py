@@ -13,6 +13,7 @@ from build_sql import (
     daily_coverage_sql,
     field_coverage_sql,
     ga4_schema_sql,
+    ga4_table_dates_sql,
     items_coverage_per_event_sql,
     items_coverage_per_product_sql,
     value_type_sql,
@@ -21,8 +22,11 @@ from checks import (
     CO_MISSING_COLUMNS,
     audit_events,
     check_has_data,
+    covered_dates_hint,
+    events_not_expected,
     find_coverage_drops,
     find_coverage_shifts,
+    find_days_without_data,
     find_dependency_breaks,
     find_field_gaps,
     find_linked_gaps,
@@ -30,6 +34,8 @@ from checks import (
     find_missing_days,
     find_repeated_item_counts,
     find_type_mismatches,
+    format_date,
+    unreadable_dates_message,
 )
 from plan import (
     SOURCE_LOCATIONS,
@@ -43,7 +49,7 @@ from plan import (
     load_holidays,
 )
 from run_duck import run_all_checks_duckdb
-from settings import load_settings
+from settings import check_last_complete_day, load_settings, use_settings
 
 QUERIES = Path(__file__).parent / "queries" / "checks"
 SNAPSHOT = Path(__file__).parent / "demo" / "results.pkl"
@@ -66,10 +72,18 @@ def ga4_schema(settings: dict) -> dict[str, set[str]]:
     """
     columns = run_query(ga4_schema_sql(settings["table"], settings["start_date"], settings["end_date"]))
     if not columns["in_range"].any():
-        raise ValueError(
-            f"No tables match {settings['table']} between {settings['start_date']} and {settings['end_date']}. "
-            "Check the table and the dates in Setup."
-        )
+        start, end = settings["start_date"], settings["end_date"]
+        no_tables = f"No tables match {settings['table']} between {format_date(start)} and {format_date(end)}."
+        # One more metadata query, only when there is nothing to audit, to say which dates the export covers. If it
+        # fails, the dates are still the problem: its error would send the user to check their login instead.
+        try:
+            days = run_query(ga4_table_dates_sql(settings["table"]))
+        except ValueError:
+            raise ValueError(f"{no_tables} Check the table and the dates in Setup.") from None
+        first, last = (days["first_day"].iloc[0], days["last_day"].iloc[0]) if not days.empty else (None, None)
+        if pd.isna(first):
+            raise ValueError(f"No daily tables match {settings['table']}. Check the table in Setup.")
+        raise ValueError(f"{no_tables} {covered_dates_hint(start, end, first, last, 'Its daily tables run')}")
     schema: dict[str, set[str]] = {}
     for path, data_type in zip(columns["field_path"], columns["data_type"], strict=True):
         schema.setdefault(path.lower(), set()).add(data_type)
@@ -79,12 +93,6 @@ def ga4_schema(settings: dict) -> dict[str, set[str]]:
 def daily_event_counts() -> pd.DataFrame:
     """Return how many times each event fired on each day."""
     return query("daily_event_counts.sql")
-
-
-def run_event_check(events: pd.DataFrame) -> dict[str, set[str]]:
-    """Compare the tracking plan's active events with the events in BigQuery."""
-    observed_events = set(query("event_counts.sql")["event_name"].tolist())
-    return audit_events(events, observed_events)
 
 
 def items_coverage(plan: pd.DataFrame, measured_per: str) -> pd.DataFrame:
@@ -183,8 +191,19 @@ def run_item_count_check(settings: dict) -> tuple[pd.DataFrame, set[str]]:
 
 
 def run_all_checks() -> dict:
-    """Run every check on the source set in settings.toml and return the results together."""
+    """Run every check on the source set in settings.toml and return the results together.
+
+    The settings are read once: every later read during the run gets the same ones, even if Setup saves meanwhile.
+    """
     settings = load_settings()
+    with use_settings(settings):
+        return audit(settings)
+
+
+def audit(settings: dict) -> dict:
+    """Run every check with these settings (see run_all_checks)."""
+    # Before anything is read, so dates ending on days still loading cost no queries.
+    check_last_complete_day(settings)
     if settings["source"] == "duckdb":
         return run_all_checks_duckdb()
     # Read and check every plan file before the first query, so a plan mistake costs no BigQuery scans.
@@ -205,7 +224,8 @@ def run_all_checks() -> dict:
     counts = daily_coverage(rows)
     pairs = list(zip(rows["event_name"], rows["field_name"], strict=True))
     return {
-        "events": run_event_check(events),
+        # The events that arrived come from the daily counts already read, so no other query is paid for.
+        "events": audit_events(events, observed),
         "field_gaps": run_field_check(plan, observed, settings),
         "co_missing": find_linked_gaps(run_co_missing_check(rows), alpha=settings["alpha"]),
         "coverage_drops": find_coverage_drops(
@@ -228,9 +248,10 @@ def run_all_checks() -> dict:
         "repeated_item_counts": repeated,
         "item_count_events_checked": checked,
         "not_run": {},
+        "unreadable_dates": {},  # BigQuery picks each record's day by its daily table, so every record has one.
         "daily_event_counts": daily,
-        "missing_days": find_missing_days(daily),
-        "low_days": find_low_days(daily, min_ratio=settings["low_day_ratio"]),
+        "missing_days": find_missing_days(daily, events_not_expected(events)),
+        "low_days": find_low_days(daily, settings["low_day_ratio"], events_not_expected(events)),
         "settings": settings,
     }
 
@@ -248,19 +269,32 @@ def load_snapshot() -> dict:
         return pickle.load(f)
 
 
-if __name__ == "__main__":
-    results = run_all_checks()
+def print_summary(results: dict) -> None:
+    """Print how many problems each check found, for running the audit from the terminal."""
+    # Runs saved before these were counted have none to show.
+    if unreadable := results.get("unreadable_dates"):
+        print(unreadable_dates_message(unreadable))
     print("Planned events never received:", sorted(results["events"]["missing_in_data"]))
     print("Events not in the plan:", sorted(results["events"]["not_in_plan"]))
     print("Deprecated events still firing:", sorted(results["events"]["deprecated_still_firing"]))
     print("Field gaps:", len(results["field_gaps"]))
     print("Field pairs missing together:", int((results["co_missing"]["missing_both"] > 0).sum()))
-    print("Coverage drop days:", len(results["coverage_drops"]))
-    print("Coverage shift days:", len(results["coverage_shifts"]))
-    print("Type mismatch days:", len(results["type_mismatches"]))
+    # Days, not rows: one day can have several events or fields flagged.
+    print("Coverage drop days:", results["coverage_drops"]["event_date"].nunique())
+    print("Coverage shift days:", results["coverage_shifts"]["event_date"].nunique())
+    print("Type mismatch days:", results["type_mismatches"]["event_date"].nunique())
     print("Dependency breaks:", len(results["dependency_breaks"]))
     print("Events with repeated product counts:", sorted(results["repeated_item_counts"]["event_name"]))
-    print("Missing days:", {event: len(days) for event, days in results["missing_days"].items()})
-    print("Low days:", len(results["low_days"]))
+    settings = results["settings"]
+    no_data = find_days_without_data(results["daily_event_counts"], settings["start_date"], settings["end_date"])
+    print("Days with no data at all:", len(no_data))
+    missing = {event: len(days) for event, days in results["missing_days"].items()}
+    print("Missing days while other events arrived:", missing)
+    print("Low days:", results["low_days"]["event_date"].nunique())
+
+
+if __name__ == "__main__":
+    results = run_all_checks()
+    print_summary(results)
     if "--snapshot" in sys.argv:
         save_snapshot(results)

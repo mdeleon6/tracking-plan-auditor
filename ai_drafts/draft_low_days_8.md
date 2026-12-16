@@ -1,55 +1,39 @@
-# `view_item` fell below half of its typical daily count on Dec 29, 2020 and Jan 2, 2021
+# `view_item` volume below 50% of typical on Dec 29, 2020 and Jan 2, 2021
 
 **Event:** view_item
-**Found by:** · **Date found:** · **Severity:** Medium
+**Found by:** · **Date found:**
+**Severity:** Medium
 
 ## Description
-On two days, the `view_item` event arrived at less than half its usual volume. On Dec 29, 2020, 2308 events were received against a typical 5222. On Jan 2, 2021, 1390 were received against a typical 3113.
+An automated low-volume check flagged 2 days where the `view_item` event arrived at less than half of its usual daily count: Dec 29, 2020 and Jan 2, 2021. Received volume was 44.2% of typical on Dec 29, 2020 and 44.7% of typical on Jan 2, 2021. "Typical" means the median count for that weekday.
 
-An automated low-volume check flagged these days. The check flags a day when an event's count is below 0.5 of its typical count. "Typical" means the median count for that weekday.
+These 2 days are covered only in this ticket. The check results also show `view_item` was below threshold on 7 other days, but on those days many events dropped together, so they are covered in a separate multi-event ticket.
 
-The check results only show what was received. They do not show whether product viewing really dropped on these days or whether views happened but were not recorded. The cause is not known.
+The check results only show how many events were received. They do not show whether product viewing really dropped on these days or whether events were sent but not recorded. The cause is not known.
 
-## Evidence (Dec 29, 2020 and Jan 2, 2021)
-- **Dec 29, 2020:** 2308 `view_item` events, against a typical 5222. This is 44.2% of typical.
-- **Jan 2, 2021:** 1390 `view_item` events, against a typical 3113. This is 44.7% of typical.
-- **Holiday calendar:** Neither date has a holiday name next to it in the check results. According to the check results, this means neither date is on the tracking plan's holiday calendar.
-- **Days handled in a separate ticket:** `view_item` was also below the threshold on 7 other days when many events dropped together. Those days are covered in a separate multi-event ticket and are not part of this ticket:
-  - Dec 24, 2020 (Christmas Eve: widely observed)
-  - Dec 25, 2020 (Christmas Day: widely observed)
-  - Dec 30, 2020
-  - Dec 31, 2020 (New Year's Eve: widely observed)
-  - Jan 1, 2021 (New Year's Day: widely observed)
-  - Jan 4, 2021
-  - Jan 18, 2021 (Martin Luther King Jr. Day: US only)
-- **Unclear whether other events dropped:** The check results list Dec 29 and Jan 2 separately from the days when many events dropped together. They do not say directly whether any other event was low on these two days.
-- **Missing from the check results:**
-  - Counts for other events on these two days, such as add-to-cart.
-  - A breakdown of the drop by country or platform.
-  - Whether any events for these days arrived later.
+## Evidence (Nov 1, 2020 to Jan 31, 2021)
+- Check: low volume. A day is flagged when an event's count is below 50% of the median count for that weekday.
+- Dec 29, 2020: 2308 `view_item` events received, typical 5222 (44.2% of typical).
+- Jan 2, 2021: 1390 `view_item` events received, typical 3113 (44.7% of typical).
+- Neither date has a holiday name in the check results, which means neither is on the tracking plan's holiday calendar.
+- `view_item` was also below threshold on these days, which are covered in the separate multi-event ticket: Dec 24, 2020, Dec 25, 2020, Dec 30, 2020, Dec 31, 2020, Jan 1, 2021, Jan 4, 2021 and Jan 18, 2021. Several of these have holiday names in the check results: Dec 24, 2020 (Christmas Eve, widely observed), Dec 25, 2020 (Christmas Day, widely observed), Dec 31, 2020 (New Year's Eve, widely observed), Jan 1, 2021 (New Year's Day, widely observed) and Jan 18, 2021 (Martin Luther King Jr. Day, US only).
+- The check results do not include a breakdown by platform or country, counts for other events on Dec 29, 2020 or Jan 2, 2021, or `add_to_cart` counts for these days.
 
 ## Impact
-According to the tracking plan, `view_item` feeds three reports:
-- **Product views:** Totals for Dec 29, 2020 and Jan 2, 2021 will show less than half the usual count. Any period that includes these days will be lower than usual.
-- **View-to-cart rate:** The rate for these two days may be distorted. If add-to-cart events arrived normally, the rate would look higher than usual. The check results do not include add-to-cart counts, so the size and direction of any effect is unknown.
-- **Product performance by country and platform:** The check results do not show whether the drop was spread evenly or concentrated in one country or platform. Until that is known, comparisons between countries or platforms on these days should not be relied on.
+According to the tracking plan, `view_item` is used for product views, view-to-cart rate, and product performance by country and platform. On Dec 29, 2020 and Jan 2, 2021, product view counts will appear lower than usual. Any view-to-cart rate that includes these days may be distorted if the low counts do not reflect real behavior. Without a platform or country breakdown, it is not known whether the low volume affects all segments equally or is limited to some. If it is limited to some segments, product performance comparisons by country and platform would also be skewed for these days.
 
-**Why Medium:**
-- The tracking plan rates a complete loss of `view_item` as Medium.
-- This problem is limited to two days, with some events still arriving.
-- Revenue, orders and units sold are not listed among the uses of `view_item`.
-- View-to-cart rate is a funnel rate. If the business treats it as a key conversion rate, a higher severity may be justified. This is raised as a next step below.
+Severity is Medium because the affected numbers are product views and a step in the funnel, not revenue, orders or units sold. Based on the uses listed in the tracking plan, none of those key business numbers depend on `view_item`. The tracking plan also rates a complete loss of `view_item` as Medium, and this problem affects only 2 days.
+
+Some of the days in the separate multi-event ticket have holiday names in the check results. It is possible, but unconfirmed, that lower viewing during this holiday period explains part of the drop on the 2 flagged days. Neither flagged date is on the holiday calendar itself. These 2 days fell below threshold for this event without the wider multi-event drop, so a shared cause with the days in the other ticket should not be assumed.
 
 ## Suggested next steps
-- Break down `view_item` on Dec 29, 2020 and Jan 2, 2021 by country and platform. This will show whether the drop is spread evenly or limited to one segment.
-- Compare other events on the same two days, especially add-to-cart. This will show whether the drop was specific to `view_item` and whether view-to-cart rate was affected.
-- Check whether any tracking or site changes were made around these two dates. Do not assume a cause until one is confirmed.
-- Check whether any `view_item` events for these dates arrived late or can be re-pulled.
-- Coordinate with the owner of the separate multi-event ticket. Neighboring dates such as Dec 30, 2020 and Dec 31, 2020 are covered there. Days that appear close together do not prove a shared cause, so treat these two days as separate unless a link is confirmed.
-- Ask the tracking plan owner whether view-to-cart rate counts as a key conversion rate. If it does, review whether this ticket should be rated High.
+- Break down `view_item` on Dec 29, 2020 and Jan 2, 2021 by platform and country. This will show whether the drop is spread across all segments or concentrated in one, which would point toward a tracking problem.
+- Compare `add_to_cart` and other product events on these 2 days with their typical counts. If those events held steady while `view_item` dropped, the view-to-cart rate for these days is likely unreliable.
+- Check whether any `view_item` events for these days arrived late or can be re-pulled.
+- Check whether any release or tracking change affected `view_item` around these dates.
+- Review the results alongside the separate multi-event ticket. Keep the conclusions separate unless a shared cause is confirmed.
 
 ## Acceptance criteria
-- For both Dec 29, 2020 and Jan 2, 2021, one of the following is true:
-  - `view_item` counts are restored to at least 0.5 of typical.
-  - The low counts are confirmed as real user behavior, with the evidence recorded on this ticket.
-- If the counts cannot be restored, reports on product views, view-to-cart rate and product performance by country and platform clearly flag these two days as unreliable.
+- For Dec 29, 2020 and Jan 2, 2021, it is confirmed and documented whether the low `view_item` counts reflect real user behavior or a tracking or data issue.
+- If it is a tracking or data issue: the missing events are recovered so that both days are at or above 50% of typical, or both days are marked as unreliable for product views, view-to-cart rate and product performance reporting.
+- If it is real behavior: both days are noted as expected low-volume days so they are not flagged again without review.

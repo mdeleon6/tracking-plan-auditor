@@ -1,17 +1,20 @@
-# `click` events fell below half of their typical daily count on 13 days between Dec 26, 2020 and Jan 31, 2021
+# `click` events fell below 50% of typical daily volume on 13 days in the data period Nov 1, 2020 to Jan 31, 2021
 
 **Event:** click
-**Found by:** · **Date found:** · **Severity:** Low
+**Found by:**  · **Date found:** 
+**Severity:** Low
 
 ## Description
-The automated low-volume check flagged 13 days on which the `click` event arrived at less than half of its typical count. "Typical" is the median count for the same weekday. The flagged days run from Dec 26, 2020 to Jan 31, 2021, and most of them fall in January 2021.
+An automated low-volume check flagged 13 days on which fewer `click` events were received than usual. The check flags a day when the event's count falls below 50% of its typical count. Here, "typical" means the median count for that weekday.
 
-The check results only show how many events were received. They do not show whether fewer clicks actually happened or whether clicks happened and were not recorded. The cause is not confirmed.
+The check covers Nov 1, 2020 to Jan 31, 2021. The first flagged day is Dec 26, 2020 and the last is Jan 31, 2021. None of the 13 flagged dates has a holiday name in the check results.
 
-`click` also fell below the threshold on 5 other days when many events dropped at the same time. Those days are covered in a separate multi-event ticket and are not part of this ticket.
+`click` was also below threshold on 5 other days when many events dropped together. Those days are not part of this ticket. A separate multi-event ticket covers them.
 
-## Evidence (Dec 26, 2020 – Jan 31, 2021)
-- Check rule: a day is flagged when the event's count is below 0.5 of its typical count, meaning the median for that weekday.
+The check results do not explain why volume was low. They only show how many events were received. They do not show whether fewer clicks actually happened or whether clicks happened but were not recorded.
+
+## Evidence (Nov 1, 2020 to Jan 31, 2021)
+- Check: low volume. A day is flagged when the count is below 50% of the median for that weekday.
 - Number of flagged days: 13.
 - Dec 26, 2020: 4 events, typical 9, 44.4% of typical
 - Dec 27, 2020: 3 events, typical 8, 37.5% of typical
@@ -26,38 +29,34 @@ The check results only show how many events were received. They do not show whet
 - Jan 27, 2021: 4 events, typical 13, 30.8% of typical
 - Jan 30, 2021: 4 events, typical 9, 44.4% of typical
 - Jan 31, 2021: 3 events, typical 8, 37.5% of typical
-- None of the 13 flagged days has a holiday name next to it in the check results. This means none of them is on the tracking plan's holiday calendar.
-- Days excluded from this ticket because they belong to the separate multi-event ticket:
-  - Dec 24, 2020 (Christmas Eve: widely observed)
-  - Dec 25, 2020 (Christmas Day: widely observed)
-  - Jan 1, 2021 (New Year's Day: widely observed)
-  - Jan 4, 2021
-  - Jan 18, 2021 (Martin Luther King Jr. Day: US only)
-- Not in the check results:
-  - Total `click` count for the whole period.
-  - Daily counts for the days that were not flagged.
-  - Any data after Jan 31, 2021.
+- The following days are excluded from this ticket and covered in the separate multi-event ticket. Holiday names and locations come from the tracking plan's holiday calendar:
+  - Dec 24, 2020: Christmas Eve, widely observed
+  - Dec 25, 2020: Christmas Day, widely observed
+  - Jan 1, 2021: New Year's Day, widely observed
+  - Jan 4, 2021: no holiday listed
+  - Jan 18, 2021: Martin Luther King Jr. Day, observed in the US only
+- The check results do not include:
+  - the total number of `click` events for the period
+  - which data the weekday medians were calculated from
+  - whether any other events were also low on the 13 flagged days
 
 ## Impact
-The tracking plan lists `click` as used only in outbound link reporting. On the 13 flagged days, that reporting will show fewer clicks than usual. Nobody can yet tell whether that reflects real user behavior or a recording problem.
+According to the tracking plan, `click` is used in outbound link reporting. On the 13 flagged days, those reports will show fewer clicks than usual. It is unknown whether that reflects real user behavior or a tracking gap.
 
-The check results do not give a total for the period, so this ticket cannot say what share of all clicks the low days account for.
+The counts involved are small. For example, Jan 17, 2021 had 1 event against a typical 8. The total number of clicks for the period is missing from the check results, so the flagged days cannot be expressed as a share of all clicks.
 
-Severity is Low for these reasons:
-- According to the tracking plan, no key business number such as revenue, orders, units sold or conversion rate depends on `click`.
-- The tracking plan rates this event Low even if it stopped arriving entirely. A partial drop on some days should not rate higher than that.
-- The typical counts on the flagged days are between 8 and 16 events. At these volumes, a difference of a few events is enough to put a day below the threshold.
-
-If outbound link reporting is used for decisions, the rating may need to change.
+Severity is Low for two reasons:
+- `click` feeds only outbound link reporting. No key business number, such as revenue, orders, units sold or conversion rates, depends on it.
+- The tracking plan rates the loss of this event as Low even if it stopped arriving entirely. A partial drop on individual days should not rate higher than that.
 
 ## Suggested next steps
-- Confirm with whoever uses outbound link reporting whether any decisions or reviews rely on daily click counts for Dec 26, 2020 – Jan 31, 2021.
-- Check whether anything changed in how `click` is sent during this period, for example a release, a tagging change, or a change to the pages or links that fire it.
-- Pull daily `click` counts after Jan 31, 2021 to see whether low days continue. The check results stop at Jan 31, 2021.
-- Pull the total `click` count and the counts for non-flagged days in this period. This will show whether the drop is limited to the flagged days or is part of a wider decline.
-- Review whether a threshold of 0.5 of the weekday median is suitable for an event with typical counts this small. Short-term variation alone may be enough to trigger it. This is a possible explanation and is unconfirmed.
+- Find out whether anything that affects outbound links, such as a page, link placement or tracking setup, changed on or around the flagged dates. Any connection to the low counts is possible but unconfirmed.
+- Check whether other events were also low on the 13 flagged days. This would show whether the drop is specific to `click`.
+- Find out whether any decisions or regular reports rely on outbound link numbers for these dates. If none do, record that and consider closing as accepted.
+- Request the total `click` count for Nov 1, 2020 to Jan 31, 2021 so the scale of the drop can be understood.
 
 ## Acceptance criteria
-- For each of the 13 flagged days, the low count is documented as either confirmed real behavior or a confirmed tracking issue, with the evidence used.
-- If a tracking issue is confirmed, it is fixed, and later daily `click` counts stay at or above 0.5 of the weekday median.
-- Outbound link reporting carries a note on the 13 flagged days so readers know the counts are under review.
+- Each of the 13 flagged days is either:
+  - confirmed as real lower click activity, with the supporting evidence recorded, or
+  - confirmed as a tracking gap, with the cause documented.
+- If any flagged day is confirmed as a tracking gap, outbound link reporting for that day is either corrected or clearly labeled as incomplete.

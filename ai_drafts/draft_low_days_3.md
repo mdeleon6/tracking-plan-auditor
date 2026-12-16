@@ -1,52 +1,68 @@
-# `add_shipping_info` below half of its typical count on 12 days between Dec 26, 2020 and Jan 15, 2021
+# `add_shipping_info` fell below 50% of typical volume on 12 days between Dec 26, 2020 and Jan 15, 2021
 
 **Event:** add_shipping_info
 **Found by:** · **Date found:** · **Severity:** High
 
 ## Description
-The automated low-volume check flagged `add_shipping_info` on 12 days between Dec 26, 2020 and Jan 15, 2021. On each of these days, fewer events were received than half of the event's typical count. The check defines "typical" as the median count for that weekday.
+An automated low-volume check flagged the `add_shipping_info` event on 12 days in the data period Nov 1, 2020 to Jan 31, 2021. The check flags a day when the event's count is below 50% of its typical count. "Typical" means the median count for that weekday.
 
-On these 12 days, the counts received ranged from 32.4% to 49.4% of typical. The check results only show how many events were received. They do not show whether fewer shipping steps actually happened or whether events were sent but not received. The cause has not been confirmed.
+On the 12 flagged days, the event arrived at between 32.4% and 49.4% of its typical count. The first flagged day is Dec 26, 2020 and the last is Jan 15, 2021. The flagged days are not continuous.
 
-These 12 days are listed separately from the days when many events dropped together. The event was also below threshold on those days, but they are covered in a separate multi-event ticket and are not part of this ticket.
+The check results only show how many events were received. They cannot show whether fewer people added shipping info on these days, or whether events were sent but not received. The cause is not known.
 
-## Evidence (Dec 26, 2020 – Jan 15, 2021)
-- Check: low volume. A day is flagged when the count is below 0.5 of the typical count for that weekday.
-- Number of flagged days in this ticket: 12.
-- Dec 26, 2020: 48 events, typical 148, 32.4% of typical
-- Dec 28, 2020: 101 events, typical 211, 47.9% of typical
-- Dec 29, 2020: 80 events, typical 233, 34.3% of typical
-- Jan 2, 2021: 48 events, typical 148, 32.4% of typical
-- Jan 3, 2021: 51 events, typical 129.5, 39.4% of typical
-- Jan 5, 2021: 88 events, typical 233, 37.8% of typical
-- Jan 6, 2021: 116 events, typical 248, 46.8% of typical
-- Jan 8, 2021: 105 events, typical 269, 39.0% of typical
-- Jan 9, 2021: 58 events, typical 148, 39.2% of typical
-- Jan 10, 2021: 58 events, typical 129.5, 44.8% of typical
-- Jan 11, 2021: 94 events, typical 211, 44.5% of typical
-- Jan 15, 2021: 133 events, typical 269, 49.4% of typical
-- None of these 12 dates has a holiday name in the tracking plan's holiday calendar.
-- Not in this ticket: the event was also below threshold on 7 more days when many events dropped together. These are covered in a separate multi-event ticket: Dec 24, 2020, Dec 25, 2020, Dec 30, 2020, Dec 31, 2020, Jan 1, 2021, Jan 4, 2021 and Jan 18, 2021. The tracking plan's holiday calendar names Christmas Eve (Dec 24, widely observed), Christmas Day (Dec 25, widely observed), New Year's Eve (Dec 31, widely observed), New Year's Day (Jan 1, widely observed) and Martin Luther King Jr. Day (Jan 18, observed in the US only). Dec 30, 2020 and Jan 4, 2021 have no holiday name.
-- Missing from the check results:
-  - Counts for the days in this range that were not flagged.
-  - Total event counts for the period.
-  - Counts for the other checkout events on the 12 flagged days.
+The event was also below threshold on 7 other days when many events dropped at the same time. A separate multi-event ticket covers those days, so this ticket does not cover them.
+
+## Evidence (Nov 1, 2020 – Jan 31, 2021)
+- Number of flagged days: 12.
+- Dec 26, 2020: 48 events, typical 148, 32.4% of typical.
+- Dec 28, 2020: 101 events, typical 211, 47.9% of typical.
+- Dec 29, 2020: 80 events, typical 233, 34.3% of typical.
+- Jan 2, 2021: 48 events, typical 148, 32.4% of typical.
+- Jan 3, 2021: 51 events, typical 129.5, 39.4% of typical.
+- Jan 5, 2021: 88 events, typical 233, 37.8% of typical.
+- Jan 6, 2021: 116 events, typical 248, 46.8% of typical.
+- Jan 8, 2021: 105 events, typical 269, 39.0% of typical.
+- Jan 9, 2021: 58 events, typical 148, 39.2% of typical.
+- Jan 10, 2021: 58 events, typical 129.5, 44.8% of typical.
+- Jan 11, 2021: 94 events, typical 211, 44.5% of typical.
+- Jan 15, 2021: 133 events, typical 269, 49.4% of typical.
+- None of these 12 dates has a holiday name in the check results, so none of them is on the tracking plan's holiday calendar.
+- The 7 days covered by the separate multi-event ticket are:
+  - Dec 24, 2020 (Christmas Eve: widely observed)
+  - Dec 25, 2020 (Christmas Day: widely observed)
+  - Dec 30, 2020
+  - Dec 31, 2020 (New Year's Eve: widely observed)
+  - Jan 1, 2021 (New Year's Day: widely observed)
+  - Jan 4, 2021
+  - Jan 18, 2021 (Martin Luther King Jr. Day: US only)
+- The check results do not include:
+  - the total event count for the period
+  - a split by country or platform
+  - counts for other checkout events on the flagged days
 
 ## Impact
-According to the tracking plan, `add_shipping_info` is used in the checkout funnel and in checkout conversion rate by country and platform. Checkout conversion rate is a key business number.
+According to the tracking plan, `add_shipping_info` is used in the checkout funnel and in the checkout conversion rate by country and platform.
 
-On the 12 flagged days, the event arrived at less than half its usual volume. Until it is confirmed whether this reflects real customer behavior or a tracking problem, the checkout funnel and checkout conversion rate for these days cannot be trusted, either overall or split by country and platform. This is why the severity is High.
+The checkout conversion rate is a key business number. On the 12 flagged days, it is not known whether the low counts reflect real behavior or lost tracking. Until the cause is known, the checkout funnel and the checkout conversion rate cannot be trusted for these days. Any period that includes these days is also affected. This is why the severity is High.
 
-The tracking plan also rates this event High if it stopped arriving entirely. The event did not stop here; it arrived at reduced volume. The High rating in this ticket is based on the conversion rate depending on the event, not on the plan's rating.
+The tracking plan rates the case where this event stops arriving entirely as High. This ticket covers a partial drop, not a total loss.
+
+Possible causes, none of them confirmed:
+- A tracking or collection problem on these days.
+- A real drop in shoppers reaching the shipping step.
+
+The flagged days fall between days that have holiday names in the check results and are covered by the separate ticket. This is context only. It does not show that the drops on the 12 flagged days have the same cause as the drops on those holiday days. It also does not show that the drops on these 12 days are related to each other.
 
 ## Suggested next steps
-- Check whether the funnel steps before and after `add_shipping_info` were also low on these 12 days. If the other steps look normal while this one is low, that would point toward a tracking problem. If they are low too, that would point toward real behavior. Either way, it would need to be confirmed.
-- Check whether any change to checkout or to the tracking of this event was released between late December 2020 and mid-January 2021.
-- Pull the daily counts for the days in this range that were not flagged, to see whether the event was also lower than usual on those days without falling below the threshold.
-- Split the flagged days by country and platform to see whether the drop is limited to particular segments.
-- Coordinate with the owner of the separate multi-event ticket, so the two tickets do not reach conflicting conclusions about the same event.
+- Find out whether any change was made to checkout tracking or to the shipping step in the period that contains the flagged days.
+- Compare the flagged days with the checkout funnel steps before and after `add_shipping_info`. This will show whether the drop affects only this event or the whole funnel. The check results do not include these counts.
+- Split the flagged days by country and platform. This will show whether the drop is concentrated in one segment. The check results do not include this split.
+- Coordinate with the owner of the separate multi-event ticket. Confirm whether the findings there apply to any of these 12 days.
+- Record the total `add_shipping_info` count for the data period. This number is missing from the check results.
 
 ## Acceptance criteria
-- Each of the 12 flagged days has a documented explanation stating whether the low count reflects real activity or a tracking problem.
-- If it is a tracking problem, the cause is fixed. The affected days are then either backfilled or clearly marked so they can be excluded from the checkout funnel and checkout conversion rate reports.
-- From the fix onward, `add_shipping_info` stays at or above 0.5 of its typical count on every day, or any flagged day has a documented explanation.
+- The cause of the low counts on each of the 12 flagged days is identified and documented as either real behavior or a tracking problem.
+- If the cause is a tracking problem:
+  - It is fixed.
+  - The affected days are either backfilled or clearly marked in the checkout funnel and checkout conversion rate reporting.
+- If the cause is real behavior, this is documented, so that future low-volume flags for similar days can be explained.
